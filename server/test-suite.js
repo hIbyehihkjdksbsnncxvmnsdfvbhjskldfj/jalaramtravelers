@@ -398,6 +398,26 @@ async function runTestSuite() {
       assert(delTaxiRes.status === 200, 'DELETE /api/taxis/:id deletes test vehicle');
     }
 
+    // Booking Pagination & Filtering Regression Tests (LIMIT/OFFSET)
+    const bookingsPendingRes = await request(ephemeralServer, '/api/bookings?page=1&limit=10&status=Pending&search=&date=', {
+      headers: { 'Authorization': `Bearer ${adminToken}` }
+    });
+    assert(bookingsPendingRes.status === 200, 'GET /api/bookings?page=1&limit=10&status=Pending&search=&date= returns 200 OK');
+    assert(Array.isArray(bookingsPendingRes.body?.data?.bookings), 'Paginated Pending bookings returns array');
+    assert(bookingsPendingRes.body?.data?.pagination?.page === 1 && bookingsPendingRes.body?.data?.pagination?.limit === 10, 'Pending bookings pagination metadata matches page=1, limit=10');
+
+    const bookingsAllRes = await request(ephemeralServer, '/api/bookings?page=1&limit=10&status=All&search=&date=', {
+      headers: { 'Authorization': `Bearer ${adminToken}` }
+    });
+    assert(bookingsAllRes.status === 200, 'GET /api/bookings?page=1&limit=10&status=All&search=&date= returns 200 OK');
+    assert(Array.isArray(bookingsAllRes.body?.data?.bookings), 'Paginated All bookings returns array');
+
+    const bookingsPage2Res = await request(ephemeralServer, '/api/bookings?page=2&limit=10', {
+      headers: { 'Authorization': `Bearer ${adminToken}` }
+    });
+    assert(bookingsPage2Res.status === 200, 'GET /api/bookings?page=2&limit=10 returns 200 OK');
+    assert(bookingsPage2Res.body?.data?.pagination?.page === 2, 'Page 2 bookings pagination metadata matches page=2');
+
     // Private Document Security & Access Restrictions Tests
     const unauthDocRes = await request(ephemeralServer, '/api/documents/identity_documents/icard-1795443854649-3208.jpeg');
     assert(unauthDocRes.status === 401, 'Unauthenticated private document access returns 401 Unauthorized');

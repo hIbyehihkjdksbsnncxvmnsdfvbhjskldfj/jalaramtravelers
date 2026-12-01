@@ -267,21 +267,23 @@ async function createBooking(req, res, next) {
 async function getAllBookings(req, res, next) {
   try {
     const { status, date, search, page = 1, limit = 20 } = req.query;
-    const pageNum = Math.max(1, parseInt(page, 10) || 1);
-    const limitNum = Math.max(1, Math.min(100, parseInt(limit, 10) || 20));
-    const offset = (pageNum - 1) * limitNum;
+    const parsedPage = Number.parseInt(page, 10);
+    const parsedLimit = Number.parseInt(limit, 10);
+    const pageNum = Number.isInteger(parsedPage) && parsedPage >= 1 ? parsedPage : 1;
+    const limitNum = Number.isInteger(parsedLimit) && parsedLimit >= 1 ? Math.min(100, parsedLimit) : 20;
+    const offset = Math.max(0, (pageNum - 1) * limitNum);
 
     let whereSql = ' WHERE 1=1';
     const params = [];
 
-    if (status && status !== 'All') {
+    if (status && String(status).trim() && status !== 'All') {
       whereSql += ' AND b.status = ?';
-      params.push(status);
+      params.push(String(status).trim());
     }
 
-    if (date) {
+    if (date && String(date).trim()) {
       whereSql += ' AND b.booking_date = ?';
-      params.push(date);
+      params.push(String(date).trim());
     }
 
     if (search && String(search).trim()) {
@@ -353,11 +355,10 @@ async function getAllBookings(req, res, next) {
       LEFT JOIN drivers d ON b.driver_id = d.driver_id
       ${whereSql}
       ORDER BY b.booking_id DESC
-      LIMIT ? OFFSET ?
+      LIMIT ${limitNum} OFFSET ${offset}
     `;
 
-    const dataParams = [...params, limitNum, offset];
-    const bookings = await query(dataSql, dataParams);
+    const bookings = await query(dataSql, params);
 
     return res.status(200).json({
       success: true,
