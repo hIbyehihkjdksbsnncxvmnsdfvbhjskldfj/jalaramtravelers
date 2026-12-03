@@ -1,70 +1,80 @@
 const { query } = require('../config/db');
 const { validatePhone } = require('../utils/validators');
-const { getEffectiveDateRange, toDateString } = require('../utils/dateUtils');
+const { getEffectiveDateTimeRange, getBookingDateTimeSql, toDateString } = require('../utils/dateUtils');
 
 /**
  * Get all drivers
- * Supports date-range query filters: start_date, end_date, booking_id, available_only
+ * Supports date-time range query filters: start_date, start_time, end_date, end_time, booking_id, available_only
  * Dynamically computes driver availability based on active Confirmed bookings rather than static flags.
  */
 async function getAllDrivers(req, res, next) {
   try {
-    const { available_only, status, search, start_date, end_date, booking_id } = req.query;
+    const { available_only, status, search, start_date, start_time, end_date, end_time, return_time, booking_id, include_schedule } = req.query;
 
     let targetStart = start_date ? toDateString(start_date) : null;
+    let targetStartTime = start_time || null;
     let targetEnd = end_date ? toDateString(end_date) : null;
+    let targetEndTime = return_time || end_time || null;
     let excludeBookingId = booking_id ? parseInt(booking_id, 10) : null;
 
-    // If booking_id provided without explicit dates, retrieve the booking's dates
-    if (booking_id && (!targetStart || !targetEnd)) {
+    // If booking_id provided without explicit date-times, retrieve the booking's date-times
+    if (booking_id && (!targetStart || !targetStartTime)) {
       const bookingRows = await query(`
-        SELECT booking_id,
+        SELECT booking_id, trip_type,
                DATE_FORMAT(booking_date, '%Y-%m-%d') AS booking_date,
-               DATE_FORMAT(end_date, '%Y-%m-%d') AS end_date
+               booking_time,
+               DATE_FORMAT(end_date, '%Y-%m-%d') AS end_date,
+               return_time
         FROM bookings WHERE booking_id = ? LIMIT 1
       `, [booking_id]);
 
       if (bookingRows && bookingRows.length > 0) {
-        if (!targetStart) targetStart = bookingRows[0].booking_date;
-        if (!targetEnd) targetEnd = bookingRows[0].end_date;
-        excludeBookingId = bookingRows[0].booking_id;
+        const bRow = bookingRows[0];
+        if (!targetStart) targetStart = bRow.booking_date;
+        if (!targetStartTime) targetStartTime = bRow.booking_time;
+        if (!targetEnd && bRow.trip_type === 'Round Trip') targetEnd = bRow.end_date;
+        if (!targetEndTime && bRow.trip_type === 'Round Trip') targetEndTime = bRow.return_time;
+        excludeBookingId = bRow.booking_id;
       }
     }
 
-    // Determine if date-range availability check is active
+    // Determine if date-time range availability check is active
     const isDateRangeCheck = Boolean(targetStart);
-    let effStart = null;
-    let effEnd = null;
+    let effStartDT = null;
+    let effEndDT = null;
 
     if (isDateRangeCheck) {
-      const range = getEffectiveDateRange(targetStart, targetEnd);
-      effStart = range.startDate;
-      effEnd = range.endDate;
+      const range = getEffectiveDateTimeRange(targetStart, targetStartTime, targetEnd, targetEndTime);
+      effStartDT = range.startDateTime;
+      effEndDT = range.endDateTime;
     }
+
+    const { startExpr, endExpr } = getBookingDateTimeSql('b');
 
     // 1. Find drivers with overlapping Confirmed bookings
     let busyDriverIds = new Set();
     let busyBookingMap = new Map();
 
     if (isDateRangeCheck) {
-      // Overlap condition: existing_start < requested_end AND existing_end > requested_start
       const overlapSql = `
         SELECT DISTINCT b.driver_id, b.booking_id, b.customer_name,
                DATE_FORMAT(b.booking_date, '%Y-%m-%d') AS booking_date,
-               DATE_FORMAT(CASE WHEN b.end_date IS NOT NULL AND b.end_date > b.booking_date THEN b.end_date ELSE DATE_ADD(b.booking_date, INTERVAL 1 DAY) END, '%Y-%m-%d') AS end_date
+               b.booking_time,
+               DATE_FORMAT(b.end_date, '%Y-%m-%d') AS end_date,
+               b.return_time
         FROM bookings b
         WHERE b.driver_id IS NOT NULL
           AND b.status = 'Confirmed'
           AND (? IS NULL OR b.booking_id != ?)
-          AND b.booking_date < ?
-          AND (CASE WHEN b.end_date IS NOT NULL AND b.end_date > b.booking_date THEN b.end_date ELSE DATE_ADD(b.booking_date, INTERVAL 1 DAY) END) > ?
+          AND ${startExpr} < ?
+          AND ${endExpr} > ?
       `;
 
       const busyRows = await query(overlapSql, [
         excludeBookingId,
         excludeBookingId,
-        effEnd,
-        effStart
+        effEndDT,
+        effStartDT
       ]);
 
       busyRows.forEach((r) => {
@@ -72,16 +82,18 @@ async function getAllDrivers(req, res, next) {
         busyBookingMap.set(r.driver_id, r);
       });
     } else {
-      // General roster view (check if currently on a Confirmed trip today)
+      // General roster view (check if currently on a Confirmed trip right now)
       const todayBusySql = `
         SELECT DISTINCT b.driver_id, b.booking_id, b.customer_name,
                DATE_FORMAT(b.booking_date, '%Y-%m-%d') AS booking_date,
-               DATE_FORMAT(CASE WHEN b.end_date IS NOT NULL AND b.end_date > b.booking_date THEN b.end_date ELSE DATE_ADD(b.booking_date, INTERVAL 1 DAY) END, '%Y-%m-%d') AS end_date
+               b.booking_time,
+               DATE_FORMAT(b.end_date, '%Y-%m-%d') AS end_date,
+               b.return_time
         FROM bookings b
         WHERE b.driver_id IS NOT NULL
           AND b.status = 'Confirmed'
-          AND b.booking_date <= CURRENT_DATE()
-          AND (CASE WHEN b.end_date IS NOT NULL AND b.end_date > b.booking_date THEN b.end_date ELSE DATE_ADD(b.booking_date, INTERVAL 1 DAY) END) > CURRENT_DATE()
+          AND ${startExpr} <= NOW()
+          AND ${endExpr} > NOW()
       `;
 
       const busyTodayRows = await query(todayBusySql);
@@ -120,6 +132,29 @@ async function getAllDrivers(req, res, next) {
     const rawDrivers = await query(sql, params);
 
     // 3. Dynamically compute availability status based on booking dates
+    let upcomingMap = new Map();
+    if (include_schedule === 'true') {
+      const upcomingRows = await query(`
+        SELECT b.driver_id, b.booking_id, b.customer_name, b.trip_type,
+               DATE_FORMAT(b.booking_date, '%Y-%m-%d') AS booking_date,
+               b.booking_time,
+               DATE_FORMAT(b.end_date, '%Y-%m-%d') AS end_date,
+               b.return_time,
+               b.pickup_location, b.drop_location,
+               t.vehicle_number
+        FROM bookings b
+        LEFT JOIN taxis t ON b.taxi_id = t.taxi_id
+        WHERE b.driver_id IS NOT NULL
+          AND b.status = 'Confirmed'
+          AND ${endExpr} >= NOW()
+        ORDER BY b.booking_date ASC, b.booking_time ASC
+      `);
+      for (const r of upcomingRows) {
+        if (!upcomingMap.has(r.driver_id)) upcomingMap.set(r.driver_id, []);
+        upcomingMap.get(r.driver_id).push(r);
+      }
+    }
+
     const drivers = rawDrivers.map((d) => {
       const isBusy = busyDriverIds.has(d.driver_id);
       const isInactive = d.status === 'Inactive';
@@ -129,7 +164,8 @@ async function getAllDrivers(req, res, next) {
         ...d,
         availability: dynamicAvail,
         is_available: !isBusy && !isInactive,
-        active_trip: busyBookingMap.get(d.driver_id) || null
+        active_trip: busyBookingMap.get(d.driver_id) || null,
+        ...(include_schedule === 'true' ? { upcoming_bookings: upcomingMap.get(d.driver_id) || [] } : {})
       };
     });
 
@@ -137,7 +173,7 @@ async function getAllDrivers(req, res, next) {
       success: true,
       message: 'Drivers fetched successfully',
       data: {
-        filter_date_range: isDateRangeCheck ? { start_date: effStart, end_date: effEnd } : null,
+        filter_date_range: isDateRangeCheck ? { start_date: effStartDT, end_date: effEndDT } : null,
         drivers
       }
     });

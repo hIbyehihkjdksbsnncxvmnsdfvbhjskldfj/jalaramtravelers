@@ -346,6 +346,10 @@ async function runTestSuite() {
       });
       assert(updateTaxiRes.status === 200, 'PUT /api/taxis/:id updates vehicle additional photos gallery (200 OK)');
 
+      const tomorrow = new Date();
+      tomorrow.setDate(tomorrow.getDate() + 1);
+      const tomorrowStr = tomorrow.toISOString().split('T')[0];
+
       // Passenger Capacity Validation: Attempt booking with passengers exceeding vehicle capacity (5 passengers for 4-seat vehicle)
       const bookingExceedRes = await request(ephemeralServer, '/api/bookings', {
         method: 'POST',
@@ -354,7 +358,7 @@ async function runTestSuite() {
           taxi_id: createdTaxiId,
           customer_name: 'Test Passenger Overload',
           phone: '9876543210',
-          booking_date: new Date().toISOString().split('T')[0],
+          booking_date: tomorrowStr,
           booking_time: '10:00 AM',
           pickup_location: 'Ahmedabad Airport',
           drop_location: 'Gandhinagar',
@@ -373,7 +377,7 @@ async function runTestSuite() {
           taxi_id: createdTaxiId,
           customer_name: 'Test Passenger Valid',
           phone: '9876543210',
-          booking_date: new Date().toISOString().split('T')[0],
+          booking_date: tomorrowStr,
           booking_time: '10:00 AM',
           pickup_location: 'Ahmedabad Airport',
           drop_location: 'Gandhinagar',

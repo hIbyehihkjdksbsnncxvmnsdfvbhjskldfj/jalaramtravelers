@@ -25,7 +25,13 @@ export default function ReassignCarModal({ isOpen, onClose, booking, onReassigne
     try {
       setLoading(true);
       const catId = booking.category_id;
-      const params = {};
+      const params = {
+        booking_id: booking.booking_id,
+        start_date: booking.booking_date,
+        start_time: booking.booking_time || undefined,
+        end_date: booking.trip_type === 'Round Trip' ? booking.end_date || undefined : undefined,
+        return_time: booking.trip_type === 'Round Trip' ? booking.return_time || undefined : undefined
+      };
       if (catId) params.category_id = catId;
 
       const res = await api.get('/taxis', { params });

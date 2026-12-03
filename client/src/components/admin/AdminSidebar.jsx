@@ -3,6 +3,7 @@ import { NavLink, Link, useNavigate } from 'react-router-dom';
 import {
   LayoutDashboard,
   CalendarCheck,
+  Calendar,
   Car,
   UserCheck,
   MessageSquare,
@@ -29,6 +30,7 @@ export default function AdminSidebar({ isOpen, onClose }) {
   const navItems = [
     { name: 'Dashboard', path: '/admin/dashboard', icon: LayoutDashboard },
     { name: 'Bookings', path: '/admin/bookings', icon: CalendarCheck },
+    { name: 'Availability', path: '/admin/availability', icon: Calendar },
     { name: 'Cars Fleet', path: '/admin/cars', icon: Car },
     { name: 'Drivers', path: '/admin/drivers', icon: UserCheck },
     { name: 'Contact Messages', path: '/admin/contact', icon: MessageSquare },

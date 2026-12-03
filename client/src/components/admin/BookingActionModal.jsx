@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { MessageCircle, Copy, Check, Car, UserCheck, Calendar, Phone, User, Route } from 'lucide-react';
+import React, { useState, useEffect, useMemo } from 'react';
+import { MessageCircle, Copy, Check, Car, UserCheck, Calendar, Phone, User, Route, Calculator } from 'lucide-react';
 import Modal from '../common/Modal';
 import Badge from '../common/Badge';
 import api from '../../services/api';
@@ -18,6 +18,50 @@ export default function BookingActionModal({ isOpen, onClose, booking, actionTyp
 
   // Cancel Note State
   const [adminNote, setAdminNote] = useState('');
+
+  // Trip Price Calculator State (for Complete action)
+  const [actualKm, setActualKm] = useState('');
+  const [chargeableDays, setChargeableDays] = useState(1);
+  const [reviewingCalc, setReviewingCalc] = useState(false);
+
+  useEffect(() => {
+    if (isOpen && booking && actionType === 'complete') {
+      setActualKm(Number(booking.distance_km) > 0 ? String(booking.distance_km) : '');
+      let defaultDays = 1;
+      if (booking.booking_date && booking.end_date) {
+        const [sY, sM, sD] = String(booking.booking_date).slice(0, 10).split('-').map(Number);
+        const [eY, eM, eD] = String(booking.end_date).slice(0, 10).split('-').map(Number);
+        const s = Date.UTC(sY, sM - 1, sD);
+        const e = Date.UTC(eY, eM - 1, eD);
+        if (!isNaN(s) && !isNaN(e) && e >= s) {
+          const diffDays = Math.round((e - s) / (1000 * 60 * 60 * 24));
+          defaultDays = Math.max(1, diffDays);
+        }
+      }
+      setChargeableDays(
+        booking.status === 'Completed' && booking.chargeable_days
+          ? Number(booking.chargeable_days)
+          : defaultDays
+      );
+      setReviewingCalc(false);
+    }
+  }, [isOpen, booking?.booking_id, booking?.booking_date, booking?.end_date, booking?.status, actionType]);
+
+  const ratePerKm = useMemo(() => {
+    const r = Number(booking?.rate_per_km ?? booking?.price_per_km ?? 0);
+    return isNaN(r) ? 0 : r;
+  }, [booking]);
+
+  const calcBreakdown = useMemo(() => {
+    const km = parseFloat(actualKm);
+    const days = parseInt(chargeableDays, 10);
+    const validKm = !isNaN(km) && km > 0 ? km : 0;
+    const validDays = !isNaN(days) && days >= 1 ? days : 1;
+    const distanceCharge = Math.round(validKm * ratePerKm * 100) / 100;
+    const driverAllowance = Math.round(validDays * 300 * 100) / 100;
+    const totalAmount = Math.round((distanceCharge + driverAllowance) * 100) / 100;
+    return { validKm, validDays, distanceCharge, driverAllowance, totalAmount };
+  }, [actualKm, chargeableDays, ratePerKm]);
 
   const quickReasons = [
     'Taxi unavailable',
@@ -56,14 +100,32 @@ export default function BookingActionModal({ isOpen, onClose, booking, actionTyp
     }
   };
 
-  // Handle Complete Action
+  // Handle Complete Action (with Trip Price Calculator)
   const handleComplete = async () => {
+    if (booking.status !== 'Confirmed') {
+      toastError(`Cannot complete booking in '${booking.status}' status.`);
+      return;
+    }
+    const km = parseFloat(actualKm);
+    const days = parseInt(chargeableDays, 10);
+    if (isNaN(km) || km <= 0) {
+      toastError('Please enter valid Actual Travelled Kilometres (> 0).');
+      return;
+    }
+    if (isNaN(days) || days < 1) {
+      toastError('Chargeable days must be at least 1.');
+      return;
+    }
+
     try {
       setSubmitting(true);
-      const res = await api.patch(`/bookings/${booking.booking_id}/complete`);
+      const res = await api.patch(`/bookings/${booking.booking_id}/complete`, {
+        actual_km: km,
+        chargeable_days: days
+      });
 
       if (res.data && res.data.success) {
-        toastSuccess(`Trip #JT${booking.booking_id} marked Completed! Assets released.`);
+        toastSuccess(res.data.message || `Trip #JT${booking.booking_id} completed!`);
         if (onActionCompleted) onActionCompleted();
         onClose();
       }
@@ -196,6 +258,33 @@ export default function BookingActionModal({ isOpen, onClose, booking, actionTyp
               </div>
             </div>
           </div>
+
+          {/* Saved Trip Fare Breakdown (for Completed or Calculated Trips) */}
+          {(booking.status === 'Completed' || Number(booking.total_amount) > 0) && (
+            <div className="p-4 bg-emerald-50/70 rounded-xl border border-emerald-200 text-xs space-y-2">
+              <div className="font-extrabold text-emerald-900 uppercase tracking-wider flex items-center gap-1.5">
+                <Calculator className="w-3.5 h-3.5 text-emerald-700" /> Final Trip Fare Summary
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1">
+                <div>
+                  <span className="text-slate-500 block">Actual KM</span>
+                  <span className="font-bold text-slate-900">{Number(booking.distance_km || 0)} km</span>
+                </div>
+                <div>
+                  <span className="text-slate-500 block">Chargeable Days</span>
+                  <span className="font-bold text-slate-900">{booking.chargeable_days || 1} Day(s)</span>
+                </div>
+                <div>
+                  <span className="text-slate-500 block">Driver Allowance</span>
+                  <span className="font-bold text-slate-900">{formatCurrency(booking.driver_allowance || 0)}</span>
+                </div>
+                <div>
+                  <span className="text-slate-500 block">Final Total Amount</span>
+                  <span className="font-black text-emerald-700 text-sm">{formatCurrency(booking.total_amount || 0)}</span>
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* Passengers & Trip Type */}
           <div className="grid grid-cols-2 gap-3 text-xs bg-slate-50 p-4 rounded-xl border border-slate-200">
@@ -342,33 +431,143 @@ export default function BookingActionModal({ isOpen, onClose, booking, actionTyp
         </div>
       )}
 
-      {/* 3. COMPLETE TRIP VIEW */}
+      {/* 3. COMPLETE TRIP WITH FARE CALCULATOR */}
       {actionType === 'complete' && (
         <div className="space-y-4">
-          <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-2xl text-xs text-emerald-900 space-y-1">
-            <p className="font-bold">Mark Trip #JT{booking.booking_id} as Completed?</p>
-            <p>
-              This will update the booking status to <strong>Completed</strong> and release the assigned driver and vehicle back to <strong>Available</strong> status for new trips.
-            </p>
+          {/* Trip Summary */}
+          <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl text-xs space-y-1.5">
+            <div className="flex items-center justify-between">
+              <span className="font-extrabold text-slate-900">
+                #JT{booking.booking_id} • {booking.customer_name}
+              </span>
+              <span className="font-black text-amber-700">
+                ₹{ratePerKm.toFixed(2)}/km
+              </span>
+            </div>
+            <div className="text-slate-600">
+              Car: <strong className="text-slate-800">{booking.category_name || booking.taxi_name}</strong> ({booking.vehicle_number}) • Driver: <strong className="text-slate-800">{booking.driver_name || 'N/A'}</strong>
+            </div>
+            <div className="text-slate-500">
+              {booking.pickup_location} → {booking.drop_location}
+            </div>
+            <div className="text-slate-500">
+              Dates: {formatDate(booking.booking_date)}
+              {booking.trip_type === 'Round Trip' && booking.end_date ? ` → ${formatDate(booking.end_date)}` : ''}
+            </div>
           </div>
 
-          <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-100">
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 rounded-xl"
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              disabled={submitting}
-              onClick={handleComplete}
-              className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs rounded-xl disabled:opacity-50"
-            >
-              {submitting ? 'Completing...' : 'Yes, Complete Trip'}
-            </button>
-          </div>
+          {booking.status !== 'Confirmed' ? (
+            <div className="p-3.5 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-800 font-semibold">
+              This booking is already in <strong>{booking.status}</strong> status and cannot be completed again.
+            </div>
+          ) : !reviewingCalc ? (
+            <>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-600 mb-1">
+                    Actual Travelled KM *
+                  </label>
+                  <input
+                    type="number"
+                    min="0.1"
+                    step="0.1"
+                    value={actualKm}
+                    onChange={(e) => setActualKm(e.target.value)}
+                    placeholder="e.g. 200"
+                    className="w-full px-3 py-2 text-xs font-bold bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-amber-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-600 mb-1">
+                    Chargeable Days *
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    step="1"
+                    value={chargeableDays}
+                    onChange={(e) => setChargeableDays(e.target.value)}
+                    className="w-full px-3 py-2 text-xs font-bold bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-amber-500"
+                  />
+                </div>
+              </div>
+
+              {/* Live Calculation Breakdown */}
+              <div className="p-4 bg-amber-50/70 border border-amber-200 rounded-xl text-xs space-y-2">
+                <div className="flex justify-between text-slate-700">
+                  <span>Distance Charge ({calcBreakdown.validKm} km × ₹{ratePerKm.toFixed(2)})</span>
+                  <span className="font-bold text-slate-900">{formatCurrency(calcBreakdown.distanceCharge)}</span>
+                </div>
+                <div className="flex justify-between text-slate-700">
+                  <span>Driver Allowance ({calcBreakdown.validDays} day × ₹300)</span>
+                  <span className="font-bold text-slate-900">{formatCurrency(calcBreakdown.driverAllowance)}</span>
+                </div>
+                <div className="flex justify-between pt-2 border-t border-amber-200 text-sm font-black text-slate-900">
+                  <span>Total Trip Amount</span>
+                  <span className="text-emerald-700">{formatCurrency(calcBreakdown.totalAmount)}</span>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 rounded-xl"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={!calcBreakdown.validKm || calcBreakdown.validKm <= 0}
+                  onClick={() => setReviewingCalc(true)}
+                  className="px-5 py-2.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs rounded-xl disabled:opacity-50"
+                >
+                  Review Calculation
+                </button>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-950 space-y-2">
+                <p className="font-extrabold text-sm">Confirm Final Trip Fare &amp; Complete</p>
+                <div className="flex justify-between">
+                  <span>Actual KM:</span>
+                  <strong>{calcBreakdown.validKm} km</strong>
+                </div>
+                <div className="flex justify-between">
+                  <span>Distance Charge:</span>
+                  <strong>{formatCurrency(calcBreakdown.distanceCharge)}</strong>
+                </div>
+                <div className="flex justify-between">
+                  <span>Driver Allowance ({calcBreakdown.validDays} day(s)):</span>
+                  <strong>{formatCurrency(calcBreakdown.driverAllowance)}</strong>
+                </div>
+                <div className="flex justify-between pt-2 border-t border-emerald-200 text-sm font-black">
+                  <span>Final Total Amount:</span>
+                  <span className="text-emerald-700">{formatCurrency(calcBreakdown.totalAmount)}</span>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-100">
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => setReviewingCalc(false)}
+                  className="px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 rounded-xl"
+                >
+                  Edit Values
+                </button>
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={handleComplete}
+                  className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs rounded-xl disabled:opacity-50"
+                >
+                  {submitting ? 'Completing...' : 'Confirm & Complete Trip'}
+                </button>
+              </div>
+            </>
+          )}
         </div>
       )}
 

@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import React, { useState, useEffect, useMemo } from 'react';
+import { useSearchParams, Link } from 'react-router-dom';
 import {
   Car as CarIcon,
   Plus,
@@ -15,15 +15,18 @@ import {
   ChevronDown,
   ChevronUp,
   Hash,
-  Users
+  Users,
+  Calendar,
+  Clock
 } from 'lucide-react';
 import Badge from '../../components/common/Badge';
+import Modal from '../../components/common/Modal';
 import CategoryFormModal from '../../components/admin/CategoryFormModal';
 import AddCarToCategoryModal from '../../components/admin/AddCarToCategoryModal';
 import { TableSkeleton, EmptyState } from '../../components/common/LoadingSkeleton';
 import api from '../../services/api';
 import { useToast } from '../../context/ToastContext';
-import { getImageUrl, formatCurrency } from '../../utils/formatters';
+import { getImageUrl, formatCurrency, formatDate, formatTime } from '../../utils/formatters';
 
 export default function AdminCarsPage() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -46,27 +49,45 @@ export default function AdminCarsPage() {
   const [targetCategoryForCar, setTargetCategoryForCar] = useState(null);
   const [selectedCar, setSelectedCar] = useState(null);
 
+  // Date & Time Availability Filter + Upcoming Schedule Modal
+  const [checkDate, setCheckDate] = useState('');
+  const [checkStartTime, setCheckStartTime] = useState('');
+  const [checkEndTime, setCheckEndTime] = useState('');
+  const [scheduleCar, setScheduleCar] = useState(null);
+
   const loadData = async (isManual = false) => {
     try {
       if (isManual) setRefreshing(true);
       else setLoading(true);
 
+      const taxiParams = { include_schedule: 'true' };
+      if (checkDate) {
+        taxiParams.start_date = checkDate;
+        if (checkStartTime) taxiParams.start_time = `${checkStartTime}:00`;
+        if (checkEndTime) taxiParams.end_time = `${checkEndTime}:00`;
+      }
+
       const [catRes, taxiRes] = await Promise.all([
         api.get('/categories', { params: { include_cars: 'true' } }),
-        api.get('/taxis')
+        api.get('/taxis', { params: taxiParams })
       ]);
 
+      const taxiList = taxiRes.data && taxiRes.data.success ? taxiRes.data.data.taxis || [] : [];
+      setAllTaxis(taxiList);
+
       if (catRes.data && catRes.data.success) {
-        const catList = catRes.data.data.categories || [];
+        const taxiMap = new Map(taxiList.map((t) => [t.taxi_id, t]));
+        const catList = (catRes.data.data.categories || []).map((c) => ({
+          ...c,
+          cars: (c.cars || []).map((car) => ({
+            ...car,
+            ...(taxiMap.get(car.taxi_id) || {})
+          }))
+        }));
         setCategories(catList);
-        // By default expand categories that have cars
         const exp = {};
         catList.forEach((c) => { exp[c.category_id] = true; });
         setExpandedCategories(exp);
-      }
-
-      if (taxiRes.data && taxiRes.data.success) {
-        setAllTaxis(taxiRes.data.data.taxis || []);
       }
     } catch (err) {
       console.error('Failed to load vehicle fleet:', err);
@@ -79,7 +100,7 @@ export default function AdminCarsPage() {
 
   useEffect(() => {
     loadData();
-  }, []);
+  }, [checkDate, checkStartTime, checkEndTime]);
 
   const toggleCategoryExpand = (catId) => {
     setExpandedCategories((prev) => ({ ...prev, [catId]: !prev[catId] }));
@@ -289,6 +310,75 @@ export default function AdminCarsPage() {
             ))}
           </div>
         </div>
+
+        {/* Date & Time Availability Check Bar */}
+        <div className="pt-3 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+          <div className="sm:col-span-3">
+            <label className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-500 mb-1">
+              Check Availability Date
+            </label>
+            <div className="relative">
+              <Calendar className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
+              <input
+                type="date"
+                value={checkDate}
+                onChange={(e) => setCheckDate(e.target.value)}
+                className="w-full pl-9 pr-3 py-1.5 text-xs font-semibold bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-amber-500"
+              />
+            </div>
+          </div>
+          <div className="sm:col-span-3">
+            <label className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-500 mb-1">
+              From Time (Optional)
+            </label>
+            <div className="relative">
+              <Clock className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
+              <input
+                type="time"
+                value={checkStartTime}
+                onChange={(e) => setCheckStartTime(e.target.value)}
+                disabled={!checkDate}
+                className="w-full pl-9 pr-3 py-1.5 text-xs font-semibold bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-amber-500 disabled:opacity-50"
+              />
+            </div>
+          </div>
+          <div className="sm:col-span-3">
+            <label className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-500 mb-1">
+              To Time (Optional)
+            </label>
+            <div className="relative">
+              <Clock className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
+              <input
+                type="time"
+                value={checkEndTime}
+                onChange={(e) => setCheckEndTime(e.target.value)}
+                disabled={!checkDate}
+                className="w-full pl-9 pr-3 py-1.5 text-xs font-semibold bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-amber-500 disabled:opacity-50"
+              />
+            </div>
+          </div>
+          <div className="sm:col-span-3 flex items-center gap-2 justify-end">
+            {checkDate && (
+              <button
+                type="button"
+                onClick={() => {
+                  setCheckDate('');
+                  setCheckStartTime('');
+                  setCheckEndTime('');
+                }}
+                className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs rounded-xl"
+              >
+                Clear Date
+              </button>
+            )}
+            <Link
+              to="/admin/availability"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 font-bold text-xs rounded-xl transition-colors"
+            >
+              <Calendar className="w-3.5 h-3.5" /> Calendar
+            </Link>
+          </div>
+        </div>
       </div>
 
       {/* TAB 1: Categories & Physical Cars Grouped */}
@@ -419,23 +509,44 @@ export default function AdminCarsPage() {
                                     {car.taxi_name}
                                   </td>
 
-                                  {/* Availability Toggle */}
+                                  {/* Date-wise Availability & Conflicts */}
                                   <td className="py-2.5 px-3">
-                                    <button
-                                      onClick={() => handleToggleCarAvailability(car)}
-                                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition-all ${
-                                        car.availability === 'Available'
-                                          ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
-                                          : 'bg-rose-50 text-rose-700 hover:bg-rose-100'
-                                      }`}
-                                    >
-                                      {car.availability === 'Available' ? (
-                                        <CheckCircle className="w-3 h-3 text-emerald-500" />
-                                      ) : (
-                                        <XCircle className="w-3 h-3 text-rose-500" />
-                                      )}
-                                      <span>{car.availability}</span>
-                                    </button>
+                                    {checkDate ? (
+                                      <div className="space-y-1">
+                                        <span
+                                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold ${
+                                            car.is_available_for_dates
+                                              ? 'bg-emerald-50 text-emerald-700'
+                                              : 'bg-rose-50 text-rose-700'
+                                          }`}
+                                        >
+                                          {car.is_available_for_dates ? (
+                                            <><CheckCircle className="w-3 h-3" /> Available on {formatDate(checkDate)}</>
+                                          ) : (
+                                            <><XCircle className="w-3 h-3" /> Booked on {formatDate(checkDate)}</>
+                                          )}
+                                        </span>
+                                        {car.conflicting_bookings?.map((cb) => (
+                                          <div key={cb.booking_id} className="text-[10px] text-rose-700 font-medium">
+                                            #JT{cb.booking_id}: {formatDate(cb.booking_date)} {formatTime(cb.booking_time)}
+                                            {cb.trip_type === 'Round Trip' && cb.end_date ? ` → ${formatDate(cb.end_date)}` : ''}
+                                          </div>
+                                        ))}
+                                      </div>
+                                    ) : (
+                                      <div className="flex items-center gap-2">
+                                        <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-bold ${car.status === 'Active' ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-600'}`}>
+                                          {car.status === 'Active' ? 'Active' : 'Inactive'}
+                                        </span>
+                                        <button
+                                          type="button"
+                                          onClick={() => setScheduleCar(car)}
+                                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-bold bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200/80 transition-colors"
+                                        >
+                                          <Calendar className="w-3 h-3" /> Schedule ({car.upcoming_bookings?.length || 0})
+                                        </button>
+                                      </div>
+                                    )}
                                   </td>
 
                                   {/* Status Toggle */}
@@ -563,21 +674,37 @@ export default function AdminCarsPage() {
 
                         {/* Availability */}
                         <td className="py-3 px-4">
-                          <button
-                            onClick={() => handleToggleCarAvailability(taxi)}
-                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold transition-all ${
-                              taxi.availability === 'Available'
-                                ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
-                                : 'bg-rose-50 text-rose-700 hover:bg-rose-100'
-                            }`}
-                          >
-                            {taxi.availability === 'Available' ? (
-                              <CheckCircle className="w-3 h-3 text-emerald-500" />
-                            ) : (
-                              <XCircle className="w-3 h-3 text-rose-500" />
-                            )}
-                            <span>{taxi.availability}</span>
-                          </button>
+                          {checkDate ? (
+                            <div className="space-y-1">
+                              <span
+                                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold ${
+                                  taxi.is_available_for_dates
+                                    ? 'bg-emerald-50 text-emerald-700'
+                                    : 'bg-rose-50 text-rose-700'
+                                }`}
+                              >
+                                {taxi.is_available_for_dates ? (
+                                  <><CheckCircle className="w-3 h-3" /> Available</>
+                                ) : (
+                                  <><XCircle className="w-3 h-3" /> Booked</>
+                                )}
+                              </span>
+                              {taxi.conflicting_bookings?.map((cb) => (
+                                <div key={cb.booking_id} className="text-[10px] text-rose-700 font-medium">
+                                  #JT{cb.booking_id}: {formatDate(cb.booking_date)} {formatTime(cb.booking_time)}
+                                  {cb.trip_type === 'Round Trip' && cb.end_date ? ` → ${formatDate(cb.end_date)}` : ''}
+                                </div>
+                              ))}
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setScheduleCar(taxi)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200/80 transition-colors"
+                            >
+                              <Calendar className="w-3 h-3" /> Schedule ({taxi.upcoming_bookings?.length || 0})
+                            </button>
+                          )}
                         </td>
 
                         {/* Status */}
@@ -647,6 +774,47 @@ export default function AdminCarsPage() {
         categories={categories}
         onSaved={loadData}
       />
+
+      {/* Modal: Upcoming Booking Schedule for Car */}
+      <Modal
+        isOpen={Boolean(scheduleCar)}
+        onClose={() => setScheduleCar(null)}
+        title={`Upcoming Schedule • ${scheduleCar?.vehicle_number || ''}`}
+        maxWidth="max-w-lg"
+      >
+        {scheduleCar && (
+          <div className="space-y-3 text-xs">
+            <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 font-bold text-slate-800">
+              {scheduleCar.category_name || scheduleCar.taxi_name} ({scheduleCar.vehicle_number})
+            </div>
+            {scheduleCar.upcoming_bookings?.length > 0 ? (
+              <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                {scheduleCar.upcoming_bookings.map((b) => (
+                  <div key={b.booking_id} className="p-3 bg-amber-50/60 border border-amber-200 rounded-xl space-y-1">
+                    <div className="flex justify-between font-bold text-slate-900">
+                      <span>#JT{b.booking_id} • {b.customer_name}</span>
+                      <span className="text-amber-800">{b.trip_type}</span>
+                    </div>
+                    <div className="text-slate-700">
+                      {formatDate(b.booking_date)} {formatTime(b.booking_time)}
+                      {b.trip_type === 'Round Trip' && b.end_date
+                        ? ` → ${formatDate(b.end_date)} ${b.return_time ? formatTime(b.return_time) : ''}`
+                        : ''}
+                    </div>
+                    <div className="text-slate-500">
+                      {b.pickup_location} → {b.drop_location} {b.driver_name ? `• Driver: ${b.driver_name}` : ''}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="p-6 text-center bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-800 font-semibold">
+                No upcoming confirmed bookings. This vehicle is completely free.
+              </div>
+            )}
+          </div>
+        )}
+      </Modal>
     </div>
   );
 }

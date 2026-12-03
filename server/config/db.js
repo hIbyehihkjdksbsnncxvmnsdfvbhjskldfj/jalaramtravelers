@@ -105,11 +105,30 @@ async function initDatabase() {
           console.log('✅ Added end_date column to bookings table.');
         }
 
+        // Ensure return_time column exists in bookings table
+        const [returnTimeCols] = await connection.query(`SHOW COLUMNS FROM bookings LIKE 'return_time';`);
+        if (returnTimeCols.length === 0) {
+          await connection.query(`ALTER TABLE bookings ADD COLUMN return_time TIME NULL AFTER end_date;`);
+          console.log('✅ Added return_time column to bookings table.');
+        }
+
         // Ensure rate_per_km column exists in bookings table (rate snapshot at booking time)
         const [rateCols] = await connection.query(`SHOW COLUMNS FROM bookings LIKE 'rate_per_km';`);
         if (rateCols.length === 0) {
           await connection.query(`ALTER TABLE bookings ADD COLUMN rate_per_km DECIMAL(10,2) NULL AFTER distance_km;`);
           console.log('✅ Added rate_per_km column to bookings table.');
+        }
+
+        // Ensure chargeable_days and driver_allowance columns exist in bookings table
+        const [daysCols] = await connection.query(`SHOW COLUMNS FROM bookings LIKE 'chargeable_days';`);
+        if (daysCols.length === 0) {
+          await connection.query(`ALTER TABLE bookings ADD COLUMN chargeable_days INT NULL DEFAULT 1 AFTER rate_per_km;`);
+          console.log('✅ Added chargeable_days column to bookings table.');
+        }
+        const [allowanceCols] = await connection.query(`SHOW COLUMNS FROM bookings LIKE 'driver_allowance';`);
+        if (allowanceCols.length === 0) {
+          await connection.query(`ALTER TABLE bookings ADD COLUMN driver_allowance DECIMAL(10,2) NULL DEFAULT 0.00 AFTER chargeable_days;`);
+          console.log('✅ Added driver_allowance column to bookings table.');
         }
 
         // Ensure vehicle_categories table exists

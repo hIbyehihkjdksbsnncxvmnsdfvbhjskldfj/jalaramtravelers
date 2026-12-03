@@ -1,4 +1,26 @@
 services:
+  # 1. Persistent MySQL 8 Private Service (Paid: Starter $7/mo + Persistent Disk $0.25/GB/mo)
+  - type: pserv
+    name: jalaram-travelers-mysql
+    runtime: image
+    image:
+      url: docker.io/library/mysql:8.0
+    plan: starter
+    disk:
+      name: mysql-data
+      mountPath: /var/lib/mysql
+      sizeGB: 5
+    envVars:
+      - key: MYSQL_DATABASE
+        value: jalaram_travelers
+      - key: MYSQL_USER
+        value: jalaram_user
+      - key: MYSQL_PASSWORD
+        generateValue: true
+      - key: MYSQL_ROOT_PASSWORD
+        generateValue: true
+
+  # 2. Node.js + Express Backend Web Service
   - type: web
     name: jalaram-travelers-api
     runtime: node
@@ -15,17 +37,23 @@ services:
       - key: UPLOAD_DIR
         value: uploads
       - key: DB_HOST
-        sync: false
+        fromService:
+          type: pserv
+          name: jalaram-travelers-mysql
+          property: host
       - key: DB_PORT
         value: 3306
-      - key: DB_USER
-        sync: false
-      - key: DB_PASSWORD
-        sync: false
       - key: DB_NAME
-        sync: false
+        value: jalaram_travelers
+      - key: DB_USER
+        value: jalaram_user
+      - key: DB_PASSWORD
+        fromService:
+          type: pserv
+          name: jalaram-travelers-mysql
+          property: envVarKey:MYSQL_PASSWORD
       - key: DB_SSL
-        value: "true"
+        value: "false"
       - key: JWT_SECRET
         generateValue: true
       - key: CLIENT_URL

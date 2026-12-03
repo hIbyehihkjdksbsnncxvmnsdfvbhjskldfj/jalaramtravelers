@@ -4,5 +4,6 @@ const dashboardController = require('../controllers/dashboardController');
 const { requireAdmin } = require('../middleware/authMiddleware');
 
 router.get('/stats', requireAdmin, dashboardController.getDashboardStats);
+router.get('/availability', requireAdmin, dashboardController.getAvailabilityCalendar);
 
 module.exports = router;

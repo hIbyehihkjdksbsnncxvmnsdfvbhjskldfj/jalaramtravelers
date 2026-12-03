@@ -1,12 +1,12 @@
 const { query } = require('../config/db');
-const { getEffectiveDateRange } = require('../utils/dateUtils');
+const { getEffectiveDateTimeRange, getBookingDateTimeSql } = require('../utils/dateUtils');
 
 /**
- * Get all vehicle categories with optional date availability checking and physical car counts
+ * Get all vehicle categories with optional date-time availability checking and physical car counts
  */
 async function getAllCategories(req, res, next) {
   try {
-    const { available_only, status, search, date, start_date, end_date, include_cars } = req.query;
+    const { available_only, status, search, date, start_date, end_date, start_time, end_time, return_time, include_cars } = req.query;
 
     let sql = `
       SELECT vc.category_id,
@@ -47,18 +47,21 @@ async function getAllCategories(req, res, next) {
 
     const categories = await query(sql, params);
 
-    // Resolve travel dates if provided
+    // Resolve travel date-times if provided
     const effectiveStart = start_date || date;
-    let reqStart = null;
-    let reqEnd = null;
+    const effectiveEndTime = return_time || end_time;
+    let reqStartDT = null;
+    let reqEndDT = null;
 
     if (effectiveStart) {
-      const resolved = getEffectiveDateRange(effectiveStart, end_date || effectiveStart);
-      reqStart = resolved.startDate;
-      reqEnd = resolved.endDate;
+      const resolved = getEffectiveDateTimeRange(effectiveStart, start_time, end_date, effectiveEndTime);
+      reqStartDT = resolved.startDateTime;
+      reqEndDT = resolved.endDateTime;
     }
 
-    // Process each category to compute availability on requested dates
+    const { startExpr, endExpr } = getBookingDateTimeSql('b');
+
+    // Process each category to compute availability on requested date/times
     const resultCategories = [];
     for (const cat of categories) {
       const catId = cat.category_id;
@@ -69,7 +72,7 @@ async function getAllCategories(req, res, next) {
       let isAvailableForDates = true;
       let availableCarsCount = activeCars;
 
-      if (reqStart && reqEnd) {
+      if (reqStartDT && reqEndDT) {
         // Query active physical cars in this category that DO NOT have an overlapping Confirmed booking
         const availableCars = await query(`
           SELECT t.taxi_id, t.vehicle_number, t.taxi_name, t.availability, t.status
@@ -80,16 +83,15 @@ async function getAllCategories(req, res, next) {
               SELECT b.taxi_id
               FROM bookings b
               WHERE b.status = 'Confirmed'
-                AND b.booking_date < ?
-                AND (CASE WHEN b.end_date IS NOT NULL AND b.end_date > b.booking_date THEN b.end_date ELSE DATE_ADD(b.booking_date, INTERVAL 1 DAY) END) > ?
+                AND ${startExpr} < ?
+                AND ${endExpr} > ?
             )
-        `, [catId, reqEnd, reqStart]);
+        `, [catId, reqEndDT, reqStartDT]);
 
         availableCarsCount = availableCars.length;
         isAvailableForDates = availableCarsCount > 0;
       } else {
         // When no specific travel dates are selected, check if at least one active car exists
-        // and is not currently marked Unavailable, or at least active
         isAvailableForDates = activeCars > 0;
       }
 

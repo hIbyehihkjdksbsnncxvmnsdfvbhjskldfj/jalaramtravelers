@@ -1,22 +1,15 @@
--- JALARAM TRAVELERS - CLOUD MYSQL IMPORT (DB-NAME AGNOSTIC)
 -- ==================================================
--- JALARAM TRAVELERS - DATABASE SCHEMA
--- "Your Trusted Travel Partner"
--- Compatible with MySQL 5.7+, MySQL 8.0+, MariaDB, MySQL Workbench
+-- JALARAM TRAVELERS - CLOUD MYSQL IMPORT (NON-DESTRUCTIVE & IDEMPOTENT)
+-- Compatible with MySQL 8.0+
+-- Preserves existing tables and records; safe to run on an existing database.
 -- ==================================================
 
-
-
-USE jalaram_travelers;
-
--- Disable foreign key checks during schema re-creation if needed
 SET FOREIGN_KEY_CHECKS = 0;
 
 -- --------------------------------------------------
 -- 1. ADMINS TABLE
 -- --------------------------------------------------
-DROP TABLE IF EXISTS admins;
-CREATE TABLE admins (
+CREATE TABLE IF NOT EXISTS admins (
   admin_id INT PRIMARY KEY AUTO_INCREMENT,
   username VARCHAR(50) NOT NULL UNIQUE,
   password VARCHAR(255) NOT NULL,
@@ -26,8 +19,7 @@ CREATE TABLE admins (
 -- --------------------------------------------------
 -- 2. VEHICLE CATEGORIES TABLE
 -- --------------------------------------------------
-DROP TABLE IF EXISTS vehicle_categories;
-CREATE TABLE vehicle_categories (
+CREATE TABLE IF NOT EXISTS vehicle_categories (
   category_id INT PRIMARY KEY AUTO_INCREMENT,
   category_name VARCHAR(100) NOT NULL,
   brand VARCHAR(50) NOT NULL,
@@ -45,8 +37,7 @@ CREATE TABLE vehicle_categories (
 -- --------------------------------------------------
 -- 3. TAXIS TABLE (Physical Vehicles)
 -- --------------------------------------------------
-DROP TABLE IF EXISTS taxis;
-CREATE TABLE taxis (
+CREATE TABLE IF NOT EXISTS taxis (
   taxi_id INT PRIMARY KEY AUTO_INCREMENT,
   category_id INT NULL,
   taxi_name VARCHAR(100) NOT NULL,
@@ -60,14 +51,15 @@ CREATE TABLE taxis (
   availability ENUM('Available','Unavailable') DEFAULT 'Available',
   status ENUM('Active','Inactive') DEFAULT 'Active',
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_taxis_category_id (category_id),
+  INDEX idx_taxis_availability (availability),
   CONSTRAINT fk_taxi_category FOREIGN KEY (category_id) REFERENCES vehicle_categories(category_id) ON DELETE RESTRICT
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- --------------------------------------------------
--- 4. DRIVERS TABLE (No experience_years)
+-- 4. DRIVERS TABLE
 -- --------------------------------------------------
-DROP TABLE IF EXISTS drivers;
-CREATE TABLE drivers (
+CREATE TABLE IF NOT EXISTS drivers (
   driver_id INT PRIMARY KEY AUTO_INCREMENT,
   driver_name VARCHAR(100) NOT NULL,
   phone VARCHAR(15) NOT NULL,
@@ -76,14 +68,14 @@ CREATE TABLE drivers (
   driver_photo VARCHAR(255) NULL,
   availability ENUM('Available','Unavailable') DEFAULT 'Available',
   status ENUM('Active','Inactive') DEFAULT 'Active',
-  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_drivers_availability (availability)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- --------------------------------------------------
 -- 5. BOOKINGS TABLE
 -- --------------------------------------------------
-DROP TABLE IF EXISTS bookings;
-CREATE TABLE bookings (
+CREATE TABLE IF NOT EXISTS bookings (
   booking_id INT PRIMARY KEY AUTO_INCREMENT,
   category_id INT NULL,
   taxi_id INT NOT NULL,
@@ -92,6 +84,7 @@ CREATE TABLE bookings (
   phone VARCHAR(15) NOT NULL,
   booking_date DATE NOT NULL,
   end_date DATE NULL,
+  return_time TIME NULL,
   booking_time TIME NOT NULL,
   pickup_location VARCHAR(255) NOT NULL,
   drop_location VARCHAR(255) NOT NULL,
@@ -99,22 +92,29 @@ CREATE TABLE bookings (
   passengers INT NOT NULL,
   distance_km DECIMAL(10,2) NULL DEFAULT 0.00,
   rate_per_km DECIMAL(10,2) NULL DEFAULT NULL,
+  chargeable_days INT NULL DEFAULT 1,
+  driver_allowance DECIMAL(10,2) NULL DEFAULT 0.00,
   total_amount DECIMAL(10,2) NULL DEFAULT 0.00,
   special_request TEXT NULL,
   status ENUM('Pending','Confirmed','Rejected','Completed','Cancelled') DEFAULT 'Pending',
   rejection_reason TEXT NULL,
   admin_note TEXT NULL,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_bookings_status (status),
+  INDEX idx_bookings_booking_date (booking_date),
+  INDEX idx_bookings_phone (phone),
+  INDEX idx_bookings_driver_id (driver_id),
+  INDEX idx_bookings_taxi_id (taxi_id),
+  INDEX idx_bookings_category_id (category_id),
   CONSTRAINT fk_booking_category FOREIGN KEY (category_id) REFERENCES vehicle_categories(category_id) ON DELETE SET NULL,
   CONSTRAINT fk_booking_taxi FOREIGN KEY (taxi_id) REFERENCES taxis(taxi_id) ON DELETE RESTRICT,
   CONSTRAINT fk_booking_driver FOREIGN KEY (driver_id) REFERENCES drivers(driver_id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- --------------------------------------------------
--- 5. CONTACT MESSAGES TABLE
+-- 6. CONTACT MESSAGES TABLE
 -- --------------------------------------------------
-DROP TABLE IF EXISTS contact_messages;
-CREATE TABLE contact_messages (
+CREATE TABLE IF NOT EXISTS contact_messages (
   message_id INT PRIMARY KEY AUTO_INCREMENT,
   name VARCHAR(100) NOT NULL,
   phone VARCHAR(15) NOT NULL,
@@ -123,35 +123,16 @@ CREATE TABLE contact_messages (
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
--- --------------------------------------------------
--- 6. INDEXES
--- --------------------------------------------------
-CREATE INDEX idx_bookings_status ON bookings(status);
-CREATE INDEX idx_bookings_booking_date ON bookings(booking_date);
-CREATE INDEX idx_bookings_phone ON bookings(phone);
-CREATE INDEX idx_bookings_driver_id ON bookings(driver_id);
-CREATE INDEX idx_bookings_taxi_id ON bookings(taxi_id);
-CREATE INDEX idx_bookings_category_id ON bookings(category_id);
-
-CREATE INDEX idx_taxis_category_id ON taxis(category_id);
-CREATE INDEX idx_taxis_availability ON taxis(availability);
-CREATE INDEX idx_drivers_availability ON drivers(availability);
-
 SET FOREIGN_KEY_CHECKS = 1;
 
 -- ==================================================
--- JALARAM TRAVELERS - SEED DATA
--- Default Admin: admin / admin123 (Plain text as specified)
+-- SEED DATA (Idempotent - avoids duplicate rows)
 -- ==================================================
 
-USE jalaram_travelers;
-
--- 1. SEED ADMIN
 INSERT INTO admins (username, password)
 VALUES ('admin', 'admin123')
-ON DUPLICATE KEY UPDATE password = 'admin123';
+ON DUPLICATE KEY UPDATE username = VALUES(username);
 
--- 2. SEED VEHICLE CATEGORIES
 INSERT INTO vehicle_categories (category_id, category_name, brand, model, variant, seats, price_per_km, image, description, status)
 VALUES
 (1, 'Swift Dzire', 'Maruti Suzuki', 'Dzire', '2023', 4, 13.50, 'vehicles/dzire.jpg', 'Comfortable 4-seater compact sedan for city and highway travel.', 'Active'),
@@ -165,7 +146,6 @@ ON DUPLICATE KEY UPDATE
 category_name = VALUES(category_name),
 price_per_km = VALUES(price_per_km);
 
--- 3. SEED TAXIS (Physical Vehicles)
 INSERT INTO taxis (taxi_id, category_id, taxi_name, vehicle_number, brand, model, seats, price_per_km, image, availability, status)
 VALUES
 (1, 1, 'Swift Dzire Premium', 'GJ-01-AB-1001', 'Maruti Suzuki', 'Dzire 2023', 4, 13.50, 'vehicles/dzire.jpg', 'Available', 'Active'),
@@ -182,7 +162,6 @@ taxi_name = VALUES(taxi_name),
 category_id = VALUES(category_id),
 price_per_km = VALUES(price_per_km);
 
--- 3. SEED DRIVERS (Do NOT include experience_years)
 INSERT INTO drivers (driver_id, driver_name, phone, license_number, address, driver_photo, availability, status)
 VALUES
 (1, 'Rajesh Patel', '9876543210', 'GJ0120150012345', 'B-12, Shrinathji Complex, Ahmedabad, Gujarat', 'drivers/rajesh.jpg', 'Available', 'Active'),
@@ -193,7 +172,6 @@ ON DUPLICATE KEY UPDATE
 driver_name = VALUES(driver_name),
 phone = VALUES(phone);
 
--- 4. SEED BOOKINGS
 INSERT INTO bookings (booking_id, taxi_id, driver_id, customer_name, phone, booking_date, booking_time, pickup_location, drop_location, trip_type, passengers, distance_km, total_amount, special_request, status, rejection_reason, admin_note)
 VALUES
 (1001, 1, NULL, 'Aarav Sharma', '9898112233', '2026-08-28', '08:30:00', 'Ahmedabad International Airport', 'Somnath Temple, Veraval', 'Round Trip', 3, 410.00, 5535.00, 'Early morning departure required. Child seat requested.', 'Pending', NULL, 'Customer requested prompt confirmation.'),
@@ -205,7 +183,6 @@ ON DUPLICATE KEY UPDATE
 customer_name = VALUES(customer_name),
 status = VALUES(status);
 
--- 5. SEED CONTACT MESSAGES
 INSERT INTO contact_messages (message_id, name, phone, message, status)
 VALUES
 (1, 'Hitesh Vora', '9879012345', 'Inquiring about corporate taxi packages for multi-city travel across Gujarat for 15 days.', 'New'),

@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams, Link } from 'react-router-dom';
 import {
   UserCheck,
   Plus,
@@ -10,15 +10,18 @@ import {
   Eye,
   Phone,
   Navigation,
-  Car
+  Car,
+  Calendar,
+  Clock
 } from 'lucide-react';
 import Badge from '../../components/common/Badge';
+import Modal from '../../components/common/Modal';
 import DriverFormModal from '../../components/admin/DriverFormModal';
 import DriverTripModal from '../../components/admin/DriverTripModal';
 import { TableSkeleton, EmptyState } from '../../components/common/LoadingSkeleton';
 import api from '../../services/api';
 import { useToast } from '../../context/ToastContext';
-import { getImageUrl } from '../../utils/formatters';
+import { getImageUrl, formatDate, formatTime } from '../../utils/formatters';
 
 export default function AdminDriversPage() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -41,6 +44,12 @@ export default function AdminDriversPage() {
   const [tripModalOpen, setTripModalOpen] = useState(false);
   const [tripDriverId, setTripDriverId] = useState(null);
 
+  // Date & Time Availability Filter + Upcoming Schedule Modal
+  const [checkDate, setCheckDate] = useState('');
+  const [checkStartTime, setCheckStartTime] = useState('');
+  const [checkEndTime, setCheckEndTime] = useState('');
+  const [scheduleDriver, setScheduleDriver] = useState(null);
+
   const fetchDrivers = async (isManual = false, overrideFilters = {}) => {
     try {
       if (isManual) setRefreshing(true);
@@ -50,10 +59,16 @@ export default function AdminDriversPage() {
       const currentSearch = overrideFilters.search !== undefined ? overrideFilters.search : searchTerm;
 
       const params = {
-        search: currentSearch.trim()
+        search: currentSearch.trim(),
+        include_schedule: 'true'
       };
       if (currentStatus !== 'All') {
         params.status = currentStatus;
+      }
+      if (checkDate) {
+        params.start_date = checkDate;
+        if (checkStartTime) params.start_time = `${checkStartTime}:00`;
+        if (checkEndTime) params.end_time = `${checkEndTime}:00`;
       }
 
       const res = await api.get('/drivers', { params });
@@ -75,7 +90,7 @@ export default function AdminDriversPage() {
     setStatusFilter(currentUrlStatus);
     setSearchTerm(currentUrlSearch);
     fetchDrivers(false, { status: currentUrlStatus, search: currentUrlSearch });
-  }, [searchParams]);
+  }, [searchParams, checkDate, checkStartTime, checkEndTime]);
 
   const handleSearch = (e) => {
     e.preventDefault();
@@ -173,33 +188,104 @@ export default function AdminDriversPage() {
       </div>
 
       {/* Filter and Search Bar */}
-      <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm flex flex-col sm:flex-row items-center justify-between gap-3">
-        <form onSubmit={handleSearch} className="relative w-full sm:w-80">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
-          <input
-            type="text"
-            placeholder="Search by driver name, phone, license..."
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-            className="w-full pl-10 pr-4 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-amber-500"
-          />
-        </form>
+      <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm space-y-3">
+        <div className="flex flex-col sm:flex-row items-center justify-between gap-3">
+          <form onSubmit={handleSearch} className="relative w-full sm:w-80">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
+            <input
+              type="text"
+              placeholder="Search by driver name, phone, license..."
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              className="w-full pl-10 pr-4 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-amber-500"
+            />
+          </form>
 
-        <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
-          <span className="text-xs font-bold text-slate-500">Status:</span>
-          {['All', 'Active', 'Inactive'].map((st) => (
-            <button
-              key={st}
-              onClick={() => setStatusFilter(st)}
-              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${
-                statusFilter === st
-                  ? 'bg-amber-500 text-slate-950 shadow-sm'
-                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-              }`}
+          <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
+            <span className="text-xs font-bold text-slate-500">Status:</span>
+            {['All', 'Active', 'Inactive'].map((st) => (
+              <button
+                key={st}
+                onClick={() => setStatusFilter(st)}
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${
+                  statusFilter === st
+                    ? 'bg-amber-500 text-slate-950 shadow-sm'
+                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                }`}
+              >
+                {st}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Date & Time Availability Check Bar */}
+        <div className="pt-3 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+          <div className="sm:col-span-3">
+            <label className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-500 mb-1">
+              Check Availability Date
+            </label>
+            <div className="relative">
+              <Calendar className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
+              <input
+                type="date"
+                value={checkDate}
+                onChange={(e) => setCheckDate(e.target.value)}
+                className="w-full pl-9 pr-3 py-1.5 text-xs font-semibold bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-amber-500"
+              />
+            </div>
+          </div>
+          <div className="sm:col-span-3">
+            <label className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-500 mb-1">
+              From Time (Optional)
+            </label>
+            <div className="relative">
+              <Clock className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
+              <input
+                type="time"
+                value={checkStartTime}
+                onChange={(e) => setCheckStartTime(e.target.value)}
+                disabled={!checkDate}
+                className="w-full pl-9 pr-3 py-1.5 text-xs font-semibold bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-amber-500 disabled:opacity-50"
+              />
+            </div>
+          </div>
+          <div className="sm:col-span-3">
+            <label className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-500 mb-1">
+              To Time (Optional)
+            </label>
+            <div className="relative">
+              <Clock className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
+              <input
+                type="time"
+                value={checkEndTime}
+                onChange={(e) => setCheckEndTime(e.target.value)}
+                disabled={!checkDate}
+                className="w-full pl-9 pr-3 py-1.5 text-xs font-semibold bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-amber-500 disabled:opacity-50"
+              />
+            </div>
+          </div>
+          <div className="sm:col-span-3 flex items-center gap-2 justify-end">
+            {checkDate && (
+              <button
+                type="button"
+                onClick={() => {
+                  setCheckDate('');
+                  setCheckStartTime('');
+                  setCheckEndTime('');
+                }}
+                className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs rounded-xl"
+              >
+                Clear Date
+              </button>
+            )}
+            <Link
+              to="/admin/availability"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 font-bold text-xs rounded-xl transition-colors"
             >
-              {st}
-            </button>
-          ))}
+              <Calendar className="w-3.5 h-3.5" /> Calendar
+            </Link>
+          </div>
         </div>
       </div>
 
@@ -263,14 +349,14 @@ export default function AdminDriversPage() {
 
                       {/* Availability */}
                       <td className="py-3 px-4">
-                        <button
-                          type="button"
-                          onClick={() => handleToggleAvailability(driver)}
-                          className="focus:outline-none"
-                          title="Click to toggle availability"
-                        >
+                        <div className="space-y-1">
                           <Badge status={driver.availability} />
-                        </button>
+                          {driver.active_trip && (
+                            <div className="text-[10px] text-rose-700 font-medium">
+                              #JT{driver.active_trip.booking_id}: {formatDate(driver.active_trip.booking_date)} {formatTime(driver.active_trip.booking_time)}
+                            </div>
+                          )}
+                        </div>
                       </td>
 
                       {/* Status */}
@@ -285,21 +371,27 @@ export default function AdminDriversPage() {
                         </button>
                       </td>
 
-                      {/* Current Trip View Button */}
+                      {/* Schedule & Active Trip */}
                       <td className="py-3 px-4">
-                        {driver.availability === 'Unavailable' ? (
+                        <div className="flex items-center gap-1.5">
                           <button
                             type="button"
-                            onClick={() => handleOpenTrip(driver)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 bg-amber-500/10 hover:bg-amber-500/20 text-amber-800 text-[11px] font-bold rounded-lg border border-amber-300/80 transition-colors"
+                            onClick={() => setScheduleDriver(driver)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 bg-amber-50 hover:bg-amber-100 text-amber-800 text-[11px] font-bold rounded-lg border border-amber-200/80 transition-colors"
                           >
-                            <Navigation className="w-3 h-3 text-amber-600" /> View Trip
+                            <Calendar className="w-3 h-3" /> Schedule ({driver.upcoming_bookings?.length || 0})
                           </button>
-                        ) : (
-                          <span className="text-slate-400 text-[11px] font-medium italic">
-                            Idle / Ready
-                          </span>
-                        )}
+                          {driver.availability === 'Unavailable' && (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenTrip(driver)}
+                              className="inline-flex items-center gap-1 px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold rounded-lg transition-colors"
+                              title="View Active Trip"
+                            >
+                              <Navigation className="w-3 h-3 text-amber-600" />
+                            </button>
+                          )}
+                        </div>
                       </td>
 
                       {/* Actions */}
@@ -363,6 +455,47 @@ export default function AdminDriversPage() {
           navigate(`/admin/bookings?search=${bookingId}`);
         }}
       />
+
+      {/* Driver Upcoming Schedule Modal */}
+      <Modal
+        isOpen={Boolean(scheduleDriver)}
+        onClose={() => setScheduleDriver(null)}
+        title={`Upcoming Schedule • ${scheduleDriver?.driver_name || ''}`}
+        maxWidth="max-w-lg"
+      >
+        {scheduleDriver && (
+          <div className="space-y-3 text-xs">
+            <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 font-bold text-slate-800">
+              {scheduleDriver.driver_name} • {scheduleDriver.phone}
+            </div>
+            {scheduleDriver.upcoming_bookings?.length > 0 ? (
+              <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                {scheduleDriver.upcoming_bookings.map((b) => (
+                  <div key={b.booking_id} className="p-3 bg-amber-50/60 border border-amber-200 rounded-xl space-y-1">
+                    <div className="flex justify-between font-bold text-slate-900">
+                      <span>#JT{b.booking_id} • {b.customer_name}</span>
+                      <span className="text-amber-800">{b.vehicle_number || b.trip_type}</span>
+                    </div>
+                    <div className="text-slate-700">
+                      {formatDate(b.booking_date)} {formatTime(b.booking_time)}
+                      {b.trip_type === 'Round Trip' && b.end_date
+                        ? ` → ${formatDate(b.end_date)} ${b.return_time ? formatTime(b.return_time) : ''}`
+                        : ''}
+                    </div>
+                    <div className="text-slate-500">
+                      {b.pickup_location} → {b.drop_location}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="p-6 text-center bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-800 font-semibold">
+                No upcoming confirmed trips. Driver is completely free.
+              </div>
+            )}
+          </div>
+        )}
+      </Modal>
     </div>
   );
 }

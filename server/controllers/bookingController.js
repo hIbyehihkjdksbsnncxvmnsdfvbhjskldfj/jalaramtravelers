@@ -1,7 +1,15 @@
 const { query, getConnection } = require('../config/db');
-const { validatePhone, validateBookingDate, validatePassengers, normalizePhone, formatTo24HourTime } = require('../utils/validators');
+const {
+  validatePhone,
+  validateBookingDate,
+  validateFutureDateTime,
+  validateReturnDateTime,
+  validatePassengers,
+  normalizePhone,
+  formatTo24HourTime
+} = require('../utils/validators');
 const { generateBookingWhatsAppMessage, generateConfirmationWhatsAppMessage, generateRejectionWhatsAppMessage, getWhatsAppUrl } = require('../utils/whatsapp');
-const { getEffectiveDateRange, toDateString } = require('../utils/dateUtils');
+const { getEffectiveDateTimeRange, getBookingDateTimeSql, toDateString } = require('../utils/dateUtils');
 
 /**
  * Customer: Create a new taxi booking
@@ -15,6 +23,7 @@ async function createBooking(req, res, next) {
       phone,
       booking_date,
       end_date,
+      return_time,
       booking_time,
       pickup_location,
       drop_location,
@@ -32,6 +41,13 @@ async function createBooking(req, res, next) {
       });
     }
 
+    if (!String(pickup_location).trim() || !String(drop_location).trim()) {
+      return res.status(400).json({
+        success: false,
+        message: 'Pickup and drop locations are required.'
+      });
+    }
+
     // 2. Validate phone number
     if (!validatePhone(phone)) {
       return res.status(400).json({
@@ -40,11 +56,18 @@ async function createBooking(req, res, next) {
       });
     }
 
-    // 3. Validate booking date
+    // 3. Validate booking date and pickup time (must be in the future)
     if (!validateBookingDate(booking_date)) {
       return res.status(400).json({
         success: false,
-        message: 'Booking date cannot be in the past.'
+        message: 'Pickup date cannot be in the past.'
+      });
+    }
+
+    if (!validateFutureDateTime(booking_date, booking_time)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Pickup date and time must be in the future.'
       });
     }
 
@@ -56,8 +79,18 @@ async function createBooking(req, res, next) {
       });
     }
 
-    // 5. Validate trip type
+    // 5. Validate trip type and return date/time for Round Trip
     const validTripType = trip_type === 'Round Trip' ? 'Round Trip' : 'One Way';
+    if (validTripType === 'Round Trip' && (end_date || return_time)) {
+      const targetReturnDate = end_date || booking_date;
+      const targetReturnTime = return_time || '18:00:00';
+      if (!validateReturnDateTime(booking_date, booking_time, targetReturnDate, targetReturnTime)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Return date and time must be after pickup date and time.'
+        });
+      }
+    }
     const passengerCount = parseInt(passengers, 10);
 
     // 6. Resolve Category and Vehicle Constraints
@@ -113,8 +146,16 @@ async function createBooking(req, res, next) {
       });
     }
 
-    // 7. Physical vehicle assignment & overlap prevention across all physical cars in the category
-    const { startDate: reqStart, endDate: reqEnd } = getEffectiveDateRange(booking_date, end_date);
+    // 7. Physical vehicle assignment & date-time overlap prevention across all physical cars in the category
+    const effectiveEndDate = validTripType === 'Round Trip' ? end_date : null;
+    const effectiveReturnTime = validTripType === 'Round Trip' ? return_time : null;
+    const { startDateTime: reqStartDT, endDateTime: reqEndDT } = getEffectiveDateTimeRange(
+      booking_date,
+      booking_time,
+      effectiveEndDate,
+      effectiveReturnTime
+    );
+    const { startExpr, endExpr } = getBookingDateTimeSql('b');
     let candidateCars = [];
 
     if (resolvedCategoryId) {
@@ -128,11 +169,11 @@ async function createBooking(req, res, next) {
             SELECT b.taxi_id
             FROM bookings b
             WHERE b.status = 'Confirmed'
-              AND b.booking_date < ?
-              AND (CASE WHEN b.end_date IS NOT NULL AND b.end_date > b.booking_date THEN b.end_date ELSE DATE_ADD(b.booking_date, INTERVAL 1 DAY) END) > ?
+              AND ${startExpr} < ?
+              AND ${endExpr} > ?
           )
         ORDER BY (t.availability = 'Available') DESC, t.taxi_id ASC
-      `, [resolvedCategoryId, passengerCount, reqEnd, reqStart]);
+      `, [resolvedCategoryId, passengerCount, reqEndDT, reqStartDT]);
     } else {
       candidateCars = await query(`
         SELECT t.taxi_id, t.category_id, t.taxi_name, t.vehicle_number, t.brand, t.model, t.seats, t.price_per_km, t.availability, t.status
@@ -145,17 +186,17 @@ async function createBooking(req, res, next) {
             SELECT b.taxi_id
             FROM bookings b
             WHERE b.status = 'Confirmed'
-              AND b.booking_date < ?
-              AND (CASE WHEN b.end_date IS NOT NULL AND b.end_date > b.booking_date THEN b.end_date ELSE DATE_ADD(b.booking_date, INTERVAL 1 DAY) END) > ?
+              AND ${startExpr} < ?
+              AND ${endExpr} > ?
           )
         ORDER BY (t.availability = 'Available') DESC, t.taxi_id ASC
-      `, [categoryObj.brand, categoryObj.model, passengerCount, reqEnd, reqStart]);
+      `, [categoryObj.brand, categoryObj.model, passengerCount, reqEndDT, reqStartDT]);
     }
 
     if (!candidateCars || candidateCars.length === 0) {
       return res.status(400).json({
         success: false,
-        message: `All vehicles in category '${categoryObj.category_name}' are currently booked for the requested travel dates. Please choose another date or category.`
+        message: `All vehicles in category '${categoryObj.category_name}' are currently booked for the requested journey date and time. Please choose another time, date, or category.`
       });
     }
 
@@ -170,18 +211,19 @@ async function createBooking(req, res, next) {
     // 8. Booking parameters: Transparent per-KM billing on journey completion
     const distanceVal = distance_km ? parseFloat(distance_km) : 0;
     const normalizedCustomerPhone = normalizePhone(phone);
-    const validEndDate = end_date ? toDateString(end_date) : null;
+    const validEndDate = effectiveEndDate ? toDateString(effectiveEndDate) : null;
+    const validReturnTime = effectiveReturnTime ? formatTo24HourTime(effectiveReturnTime) : null;
     const bookingRate = assignedTaxi.price_per_km ? parseFloat(assignedTaxi.price_per_km) : (categoryObj.price_per_km ? parseFloat(categoryObj.price_per_km) : null);
     const bookingCategoryId = resolvedCategoryId || assignedTaxi.category_id;
 
     // 9. Save booking in MySQL with status = 'Pending', driver_id = NULL, and vehicle rate snapshot
     const insertSql = `
       INSERT INTO bookings (
-        category_id, taxi_id, driver_id, customer_name, phone, booking_date, end_date, booking_time,
+        category_id, taxi_id, driver_id, customer_name, phone, booking_date, end_date, return_time, booking_time,
         pickup_location, drop_location, trip_type, passengers, distance_km, rate_per_km,
         total_amount, special_request, status
       )
-      VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0.00, ?, 'Pending')
+      VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0.00, ?, 'Pending')
     `;
 
     const result = await query(insertSql, [
@@ -191,6 +233,7 @@ async function createBooking(req, res, next) {
       normalizedCustomerPhone,
       toDateString(booking_date),
       validEndDate,
+      validReturnTime,
       formatTo24HourTime(booking_time),
       pickup_location.trim(),
       drop_location.trim(),
@@ -213,6 +256,7 @@ async function createBooking(req, res, next) {
              b.phone,
              DATE_FORMAT(b.booking_date, '%Y-%m-%d') AS booking_date,
              DATE_FORMAT(b.end_date, '%Y-%m-%d') AS end_date,
+             b.return_time,
              b.booking_time,
              b.pickup_location,
              b.drop_location,
@@ -323,6 +367,7 @@ async function getAllBookings(req, res, next) {
              b.phone,
              DATE_FORMAT(b.booking_date, '%Y-%m-%d') AS booking_date,
              DATE_FORMAT(b.end_date, '%Y-%m-%d') AS end_date,
+             b.return_time,
              b.booking_time,
              b.pickup_location,
              b.drop_location,
@@ -330,6 +375,8 @@ async function getAllBookings(req, res, next) {
              b.passengers,
              b.distance_km,
              b.rate_per_km,
+             b.chargeable_days,
+             b.driver_allowance,
              b.total_amount,
              b.special_request,
              b.status,
@@ -394,6 +441,7 @@ async function getBookingById(req, res, next) {
              b.phone,
              DATE_FORMAT(b.booking_date, '%Y-%m-%d') AS booking_date,
              DATE_FORMAT(b.end_date, '%Y-%m-%d') AS end_date,
+             b.return_time,
              b.booking_time,
              b.pickup_location,
              b.drop_location,
@@ -401,6 +449,8 @@ async function getBookingById(req, res, next) {
              b.passengers,
              b.distance_km,
              b.rate_per_km,
+             b.chargeable_days,
+             b.driver_allowance,
              b.total_amount,
              b.special_request,
              b.status,
@@ -477,6 +527,7 @@ async function confirmBooking(req, res, next) {
               b.phone,
               DATE_FORMAT(b.booking_date, '%Y-%m-%d') AS booking_date,
               DATE_FORMAT(b.end_date, '%Y-%m-%d') AS end_date,
+              b.return_time,
               b.booking_time,
               b.pickup_location,
               b.drop_location,
@@ -513,13 +564,18 @@ async function confirmBooking(req, res, next) {
       });
     }
 
-    // 2. Resolve booking date range
-    const { startDate: reqStart, endDate: reqEnd } = getEffectiveDateRange(
+    // 2. Resolve booking date-time range
+    const effectiveEndDate = booking.trip_type === 'Round Trip' ? booking.end_date : null;
+    const effectiveReturnTime = booking.trip_type === 'Round Trip' ? booking.return_time : null;
+    const { startDateTime: reqStartDT, endDateTime: reqEndDT } = getEffectiveDateTimeRange(
       booking.booking_date,
-      booking.end_date
+      booking.booking_time,
+      effectiveEndDate,
+      effectiveReturnTime
     );
+    const { startExpr, endExpr } = getBookingDateTimeSql('b');
 
-    // 3. Verify selected driver is Active
+    // 3. Verify & lock selected driver row (serializes concurrent confirmations on this driver)
     const [driverRows] = await connection.execute(
       'SELECT driver_id, driver_name, phone, license_number, availability, status FROM drivers WHERE driver_id = ? FOR UPDATE',
       [driver_id]
@@ -543,30 +599,32 @@ async function confirmBooking(req, res, next) {
       });
     }
 
-    // 4. Overlap Check: Ensure driver has no overlapping Confirmed trips
+    // 4. Date-time overlap check: Ensure driver has no overlapping Confirmed trips
     const [overlappingRows] = await connection.execute(
       `SELECT b.booking_id, b.customer_name,
               DATE_FORMAT(b.booking_date, '%Y-%m-%d') AS booking_date,
-              DATE_FORMAT(CASE WHEN b.end_date IS NOT NULL AND b.end_date > b.booking_date THEN b.end_date ELSE DATE_ADD(b.booking_date, INTERVAL 1 DAY) END, '%Y-%m-%d') AS end_date
+              b.booking_time,
+              DATE_FORMAT(b.end_date, '%Y-%m-%d') AS end_date,
+              b.return_time
        FROM bookings b
        WHERE b.driver_id = ?
          AND b.status = 'Confirmed'
          AND b.booking_id != ?
-         AND b.booking_date < ?
-         AND (CASE WHEN b.end_date IS NOT NULL AND b.end_date > b.booking_date THEN b.end_date ELSE DATE_ADD(b.booking_date, INTERVAL 1 DAY) END) > ?
+         AND ${startExpr} < ?
+         AND ${endExpr} > ?
        FOR UPDATE`,
-      [driver.driver_id, id, reqEnd, reqStart]
+      [driver.driver_id, id, reqEndDT, reqStartDT]
     );
 
     if (overlappingRows && overlappingRows.length > 0) {
       await connection.rollback();
       return res.status(400).json({
         success: false,
-        message: 'Driver is already assigned to another trip during these dates.'
+        message: `Driver ${driver.driver_name} is already assigned to another confirmed trip (#JT${overlappingRows[0].booking_id}) during this date/time.`
       });
     }
 
-    // 5. Physical vehicle assignment & overlap checks
+    // 5. Physical vehicle assignment & lock (serializes concurrent confirmations on this vehicle)
     const targetTaxiId = requestedTaxiId || booking.taxi_id;
     const [taxiRows] = await connection.execute(
       'SELECT taxi_id, category_id, taxi_name, vehicle_number, brand, model, seats, price_per_km, availability, status FROM taxis WHERE taxi_id = ? FOR UPDATE',
@@ -590,19 +648,18 @@ async function confirmBooking(req, res, next) {
        WHERE b.taxi_id = ?
          AND b.status = 'Confirmed'
          AND b.booking_id != ?
-         AND b.booking_date < ?
-         AND (CASE WHEN b.end_date IS NOT NULL AND b.end_date > b.booking_date THEN b.end_date ELSE DATE_ADD(b.booking_date, INTERVAL 1 DAY) END) > ?
+         AND ${startExpr} < ?
+         AND ${endExpr} > ?
        FOR UPDATE`,
-      [assignedTaxi.taxi_id, id, reqEnd, reqStart]
+      [assignedTaxi.taxi_id, id, reqEndDT, reqStartDT]
     );
 
     if (overlappingTaxiRows && overlappingTaxiRows.length > 0) {
       if (requestedTaxiId) {
-        // If admin explicitly requested this vehicle and it's booked, return error
         await connection.rollback();
         return res.status(400).json({
           success: false,
-          message: `Vehicle ${assignedTaxi.taxi_name} (${assignedTaxi.vehicle_number}) is already assigned to another confirmed trip during these dates.`
+          message: `Vehicle ${assignedTaxi.taxi_name} (${assignedTaxi.vehicle_number}) is already assigned to another confirmed trip (#JT${overlappingTaxiRows[0].booking_id}) during this date/time.`
         });
       }
 
@@ -610,6 +667,7 @@ async function confirmBooking(req, res, next) {
       const catId = assignedTaxi.category_id || booking.category_id;
       let altTaxiRows = [];
       if (catId) {
+        const { startExpr: b2Start, endExpr: b2End } = getBookingDateTimeSql('b2');
         const [rows] = await connection.execute(
           `SELECT t.taxi_id, t.category_id, t.taxi_name, t.vehicle_number, t.brand, t.model
            FROM taxis t
@@ -622,12 +680,12 @@ async function confirmBooking(req, res, next) {
                FROM bookings b2
                WHERE b2.status = 'Confirmed'
                  AND b2.booking_id != ?
-                 AND b2.booking_date < ?
-                 AND (CASE WHEN b2.end_date IS NOT NULL AND b2.end_date > b2.booking_date THEN b2.end_date ELSE DATE_ADD(b2.booking_date, INTERVAL 1 DAY) END) > ?
+                 AND ${b2Start} < ?
+                 AND ${b2End} > ?
              )
            LIMIT 1
            FOR UPDATE`,
-          [catId, booking.passengers || 1, assignedTaxi.taxi_id, id, reqEnd, reqStart]
+          [catId, booking.passengers || 1, assignedTaxi.taxi_id, id, reqEndDT, reqStartDT]
         );
         altTaxiRows = rows;
       }
@@ -638,7 +696,7 @@ async function confirmBooking(req, res, next) {
         await connection.rollback();
         return res.status(400).json({
           success: false,
-          message: `Vehicle ${assignedTaxi.taxi_name} (${assignedTaxi.vehicle_number}) is already assigned to another confirmed trip during these dates.`
+          message: `Vehicle ${assignedTaxi.taxi_name} (${assignedTaxi.vehicle_number}) is already assigned to another confirmed trip during this date/time.`
         });
       }
     }
@@ -648,12 +706,6 @@ async function confirmBooking(req, res, next) {
     await connection.execute(
       "UPDATE bookings SET status = 'Confirmed', driver_id = ?, taxi_id = ?, category_id = ?, rejection_reason = NULL WHERE booking_id = ?",
       [driver.driver_id, assignedTaxi.taxi_id, finalCatId, id]
-    );
-
-    // 7. Update Taxi -> Unavailable
-    await connection.execute(
-      "UPDATE taxis SET availability = 'Unavailable' WHERE taxi_id = ?",
-      [assignedTaxi.taxi_id]
     );
 
     await connection.commit();
@@ -714,6 +766,7 @@ async function rejectBooking(req, res, next) {
              b.phone,
              DATE_FORMAT(b.booking_date, '%Y-%m-%d') AS booking_date,
              DATE_FORMAT(b.end_date, '%Y-%m-%d') AS end_date,
+             b.return_time,
              b.booking_time,
              b.pickup_location,
              b.drop_location,
@@ -777,17 +830,47 @@ async function rejectBooking(req, res, next) {
 }
 
 /**
- * Admin: Complete a trip using MySQL Transaction
+ * Admin: Complete a trip with Trip Price Calculator using MySQL Transaction
  */
 async function completeBooking(req, res, next) {
   const connection = await getConnection();
   try {
     const { id } = req.params;
+    const rawKm = req.body.actual_km !== undefined ? req.body.actual_km : req.body.distance_km;
+    const hasExplicitDays = req.body.chargeable_days !== undefined && req.body.chargeable_days !== null && req.body.chargeable_days !== '';
+
+    const actualKm = parseFloat(rawKm);
+
+    if (isNaN(actualKm) || actualKm <= 0 || actualKm > 100000) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please enter a valid positive number for Actual Travelled KM.'
+      });
+    }
+
+    if (hasExplicitDays) {
+      const parsedDays = parseInt(req.body.chargeable_days, 10);
+      if (isNaN(parsedDays) || parsedDays < 1 || parsedDays > 365) {
+        return res.status(400).json({
+          success: false,
+          message: 'Chargeable days must be a valid integer of at least 1.'
+        });
+      }
+    }
 
     await connection.beginTransaction();
 
     const [bookingRows] = await connection.execute(
-      'SELECT * FROM bookings WHERE booking_id = ? FOR UPDATE',
+      `SELECT b.*,
+              DATE_FORMAT(b.booking_date, '%Y-%m-%d') AS formatted_start_date,
+              DATE_FORMAT(b.end_date, '%Y-%m-%d') AS formatted_end_date,
+              t.price_per_km AS taxi_rate,
+              vc.price_per_km AS category_rate
+       FROM bookings b
+       LEFT JOIN taxis t ON b.taxi_id = t.taxi_id
+       LEFT JOIN vehicle_categories vc ON b.category_id = vc.category_id
+       WHERE b.booking_id = ?
+       FOR UPDATE`,
       [id]
     );
 
@@ -801,6 +884,19 @@ async function completeBooking(req, res, next) {
 
     const booking = bookingRows[0];
 
+    let computedDefaultDays = 1;
+    if (booking.formatted_start_date && booking.formatted_end_date) {
+      const [sY, sM, sD] = booking.formatted_start_date.split('-').map(Number);
+      const [eY, eM, eD] = booking.formatted_end_date.split('-').map(Number);
+      const sUtc = Date.UTC(sY, sM - 1, sD);
+      const eUtc = Date.UTC(eY, eM - 1, eD);
+      if (!isNaN(sUtc) && !isNaN(eUtc) && eUtc >= sUtc) {
+        computedDefaultDays = Math.max(1, Math.round((eUtc - sUtc) / (1000 * 60 * 60 * 24)));
+      }
+    }
+
+    const chargeableDays = hasExplicitDays ? parseInt(req.body.chargeable_days, 10) : computedDefaultDays;
+
     if (booking.status !== 'Confirmed') {
       await connection.rollback();
       return res.status(400).json({
@@ -809,10 +905,30 @@ async function completeBooking(req, res, next) {
       });
     }
 
-    // 1. Mark booking Completed
+    const ratePerKm = parseFloat(booking.rate_per_km ?? booking.taxi_rate ?? booking.category_rate ?? 0);
+    if (isNaN(ratePerKm) || ratePerKm <= 0) {
+      await connection.rollback();
+      return res.status(400).json({
+        success: false,
+        message: 'Vehicle rate per KM is missing or invalid for this booking.'
+      });
+    }
+
+    const distanceCharge = Math.round(actualKm * ratePerKm * 100) / 100;
+    const driverAllowance = Math.round(chargeableDays * 300 * 100) / 100;
+    const totalAmount = Math.round((distanceCharge + driverAllowance) * 100) / 100;
+
+    // 1. Mark booking Completed and save calculated fare details
     await connection.execute(
-      "UPDATE bookings SET status = 'Completed' WHERE booking_id = ?",
-      [id]
+      `UPDATE bookings
+       SET status = 'Completed',
+           distance_km = ?,
+           rate_per_km = ?,
+           chargeable_days = ?,
+           driver_allowance = ?,
+           total_amount = ?
+       WHERE booking_id = ?`,
+      [actualKm, ratePerKm, chargeableDays, driverAllowance, totalAmount, id]
     );
 
     // 2. Release driver back to Available
@@ -835,7 +951,17 @@ async function completeBooking(req, res, next) {
 
     return res.status(200).json({
       success: true,
-      message: `Trip #JT${id} completed successfully! Taxi and driver are now Available.`
+      message: `Trip #JT${id} completed! Final Fare: ₹${totalAmount.toFixed(2)}.`,
+      data: {
+        booking_id: Number(id),
+        status: 'Completed',
+        actual_km: actualKm,
+        rate_per_km: ratePerKm,
+        distance_charge: distanceCharge,
+        chargeable_days: chargeableDays,
+        driver_allowance: driverAllowance,
+        total_amount: totalAmount
+      }
     });
   } catch (error) {
     await connection.rollback();
@@ -934,9 +1060,11 @@ async function reassignTaxi(req, res, next) {
     await connection.beginTransaction();
 
     const [bookingRows] = await connection.execute(
-      `SELECT b.booking_id, b.category_id, b.taxi_id, b.status, b.passengers,
+      `SELECT b.booking_id, b.category_id, b.taxi_id, b.status, b.passengers, b.trip_type,
               DATE_FORMAT(b.booking_date, '%Y-%m-%d') AS booking_date,
-              DATE_FORMAT(b.end_date, '%Y-%m-%d') AS end_date
+              DATE_FORMAT(b.end_date, '%Y-%m-%d') AS end_date,
+              b.booking_time,
+              b.return_time
        FROM bookings b
        WHERE b.booking_id = ?
        FOR UPDATE`,
@@ -983,17 +1111,25 @@ async function reassignTaxi(req, res, next) {
       });
     }
 
-    // Overlap check
-    const { startDate: reqStart, endDate: reqEnd } = getEffectiveDateRange(booking.booking_date, booking.end_date);
+    // Overlap check (date & time aware)
+    const effectiveEndDate = booking.trip_type === 'Round Trip' ? booking.end_date : null;
+    const effectiveReturnTime = booking.trip_type === 'Round Trip' ? booking.return_time : null;
+    const { startDateTime: reqStartDT, endDateTime: reqEndDT } = getEffectiveDateTimeRange(
+      booking.booking_date,
+      booking.booking_time,
+      effectiveEndDate,
+      effectiveReturnTime
+    );
+    const { startExpr, endExpr } = getBookingDateTimeSql('b');
     const [overlaps] = await connection.execute(
-      `SELECT booking_id FROM bookings
-       WHERE taxi_id = ?
-         AND status = 'Confirmed'
-         AND booking_id != ?
-         AND booking_date < ?
-         AND (CASE WHEN end_date IS NOT NULL AND end_date > booking_date THEN end_date ELSE DATE_ADD(booking_date, INTERVAL 1 DAY) END) > ?
+      `SELECT b.booking_id FROM bookings b
+       WHERE b.taxi_id = ?
+         AND b.status = 'Confirmed'
+         AND b.booking_id != ?
+         AND ${startExpr} < ?
+         AND ${endExpr} > ?
        FOR UPDATE`,
-      [targetTaxi.taxi_id, id, reqEnd, reqStart]
+      [targetTaxi.taxi_id, id, reqEndDT, reqStartDT]
     );
 
     if (overlaps && overlaps.length > 0) {

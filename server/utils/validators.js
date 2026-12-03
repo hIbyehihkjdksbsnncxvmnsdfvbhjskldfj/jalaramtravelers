@@ -96,10 +96,47 @@ function formatTo24HourTime(timeStr) {
   return trimmed;
 }
 
+/**
+ * Validates that pickup date + time is in the future
+ */
+function validateFutureDateTime(dateStr, timeStr) {
+  if (!validateBookingDate(dateStr)) return false;
+  const normalizedTime = formatTo24HourTime(timeStr || '00:00:00');
+  const [year, month, day] = dateStr.split('-').map(Number);
+  const [hour, minute, second] = normalizedTime.split(':').map(Number);
+  const dt = new Date(year, month - 1, day, hour || 0, minute || 0, second || 0);
+  if (isNaN(dt.getTime())) return false;
+  return dt.getTime() > Date.now();
+}
+
+/**
+ * Validates that return date + time is strictly after pickup date + time
+ */
+function validateReturnDateTime(pickupDate, pickupTime, returnDate, returnTime) {
+  if (!pickupDate || !returnDate) return false;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(returnDate)) return false;
+
+  const pTime = formatTo24HourTime(pickupTime || '09:00:00');
+  const rTime = formatTo24HourTime(returnTime || '18:00:00');
+
+  const [pY, pM, pD] = pickupDate.split('-').map(Number);
+  const [pH, pMin, pS] = pTime.split(':').map(Number);
+  const pickupDt = new Date(pY, pM - 1, pD, pH || 0, pMin || 0, pS || 0);
+
+  const [rY, rM, rD] = returnDate.split('-').map(Number);
+  const [rH, rMin, rS] = rTime.split(':').map(Number);
+  const returnDt = new Date(rY, rM - 1, rD, rH || 0, rMin || 0, rS || 0);
+
+  if (isNaN(pickupDt.getTime()) || isNaN(returnDt.getTime())) return false;
+  return returnDt.getTime() > pickupDt.getTime();
+}
+
 module.exports = {
   validatePhone,
   normalizePhone,
   validateBookingDate,
+  validateFutureDateTime,
+  validateReturnDateTime,
   validatePassengers,
   validateDistance,
   formatTo24HourTime

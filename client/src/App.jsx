@@ -24,6 +24,7 @@ import AdminCarsPage from './pages/admin/AdminCarsPage';
 import AdminDriversPage from './pages/admin/AdminDriversPage';
 import AdminContactPage from './pages/admin/AdminContactPage';
 import AdminProfilePage from './pages/admin/AdminProfilePage';
+import AdminAvailabilityPage from './pages/admin/AdminAvailabilityPage';
 
 export default function App() {
   return (
@@ -53,6 +54,7 @@ export default function App() {
               <Route index element={<Navigate to="/admin/dashboard" replace />} />
               <Route path="dashboard" element={<AdminDashboardPage />} />
               <Route path="bookings" element={<AdminBookingsPage />} />
+              <Route path="availability" element={<AdminAvailabilityPage />} />
               <Route path="cars" element={<AdminCarsPage />} />
               <Route path="drivers" element={<AdminDriversPage />} />
               <Route path="contact" element={<AdminContactPage />} />

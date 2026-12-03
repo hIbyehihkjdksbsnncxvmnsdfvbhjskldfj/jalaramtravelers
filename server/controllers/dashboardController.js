@@ -1,4 +1,5 @@
 const { query } = require('../config/db');
+const { toDateString, getEffectiveDateTimeRange, getBookingDateTimeSql } = require('../utils/dateUtils');
 
 /**
  * Admin Dashboard Statistics
@@ -126,6 +127,126 @@ async function getDashboardStats(req, res, next) {
   }
 }
 
+/**
+ * Admin Availability Calendar:
+ * Returns date/time-wise available & booked cars, available & assigned drivers, and overlapping bookings.
+ */
+async function getAvailabilityCalendar(req, res, next) {
+  try {
+    const { date, start_date, end_date, start_time, end_time } = req.query;
+    const targetDate = toDateString(start_date || date || new Date());
+    const targetEndDate = end_date ? toDateString(end_date) : targetDate;
+
+    let reqStartDT;
+    let reqEndDT;
+    if (start_time || end_time) {
+      const range = getEffectiveDateTimeRange(targetDate, start_time || '00:00:00', targetEndDate, end_time || '23:59:59');
+      reqStartDT = range.startDateTime;
+      reqEndDT = range.endDateTime;
+    } else {
+      reqStartDT = `${targetDate} 00:00:00`;
+      reqEndDT = `${targetEndDate} 23:59:59`;
+    }
+
+    const { startExpr, endExpr } = getBookingDateTimeSql('b');
+
+    // 1. Overlapping Confirmed bookings in this date/time window
+    const overlappingBookings = await query(`
+      SELECT b.booking_id,
+             b.category_id,
+             b.taxi_id,
+             b.driver_id,
+             b.customer_name,
+             b.phone,
+             b.trip_type,
+             DATE_FORMAT(b.booking_date, '%Y-%m-%d') AS booking_date,
+             b.booking_time,
+             DATE_FORMAT(b.end_date, '%Y-%m-%d') AS end_date,
+             b.return_time,
+             b.pickup_location,
+             b.drop_location,
+             b.status,
+             COALESCE(vc.category_name, t.taxi_name) AS category_name,
+             t.taxi_name,
+             t.vehicle_number,
+             d.driver_name,
+             d.phone AS driver_phone
+      FROM bookings b
+      LEFT JOIN taxis t ON b.taxi_id = t.taxi_id
+      LEFT JOIN vehicle_categories vc ON b.category_id = vc.category_id
+      LEFT JOIN drivers d ON b.driver_id = d.driver_id
+      WHERE b.status = 'Confirmed'
+        AND ${startExpr} < ?
+        AND ${endExpr} > ?
+      ORDER BY b.booking_date ASC, b.booking_time ASC
+    `, [reqEndDT, reqStartDT]);
+
+    // 2. All active physical cars
+    const allCars = await query(`
+      SELECT t.taxi_id, t.category_id, COALESCE(vc.category_name, t.taxi_name) AS category_name,
+             t.taxi_name, t.vehicle_number, t.brand, t.model, t.seats, t.price_per_km, t.status
+      FROM taxis t
+      LEFT JOIN vehicle_categories vc ON t.category_id = vc.category_id
+      WHERE t.status = 'Active'
+      ORDER BY category_name ASC, t.vehicle_number ASC
+    `);
+
+    // 3. All active drivers
+    const allDrivers = await query(`
+      SELECT driver_id, driver_name, phone, license_number, status
+      FROM drivers
+      WHERE status = 'Active'
+      ORDER BY driver_name ASC
+    `);
+
+    const carBookingsMap = new Map();
+    const driverBookingsMap = new Map();
+    for (const b of overlappingBookings) {
+      if (b.taxi_id) {
+        if (!carBookingsMap.has(b.taxi_id)) carBookingsMap.set(b.taxi_id, []);
+        carBookingsMap.get(b.taxi_id).push(b);
+      }
+      if (b.driver_id) {
+        if (!driverBookingsMap.has(b.driver_id)) driverBookingsMap.set(b.driver_id, []);
+        driverBookingsMap.get(b.driver_id).push(b);
+      }
+    }
+
+    const cars = allCars.map((c) => {
+      const assigned = carBookingsMap.get(c.taxi_id) || [];
+      return {
+        ...c,
+        is_available: assigned.length === 0,
+        assigned_bookings: assigned
+      };
+    });
+
+    const drivers = allDrivers.map((d) => {
+      const assigned = driverBookingsMap.get(d.driver_id) || [];
+      return {
+        ...d,
+        is_available: assigned.length === 0,
+        assigned_bookings: assigned
+      };
+    });
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        date: targetDate,
+        end_date: targetEndDate,
+        range: { startDateTime: reqStartDT, endDateTime: reqEndDT },
+        cars,
+        drivers,
+        bookings: overlappingBookings
+      }
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
 module.exports = {
-  getDashboardStats
+  getDashboardStats,
+  getAvailabilityCalendar
 };

@@ -241,9 +241,19 @@ export default function AdminBookingsPage() {
                     </td>
 
                     {/* Date & Time */}
-                    <td className="py-3.5 px-4">
-                      <div className="font-medium text-slate-800">{formatDate(b.booking_date)}</div>
-                      <div className="text-slate-500 text-[11px]">{formatTime(b.booking_time)}</div>
+                    <td className="py-3.5 px-4 whitespace-nowrap">
+                      <div className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200/70 mb-1">
+                        {b.trip_type || 'One Way'}
+                      </div>
+                      <div className="font-medium text-slate-800">
+                        Pickup: {formatDate(b.booking_date)} • {formatTime(b.booking_time)}
+                      </div>
+                      {b.trip_type === 'Round Trip' && (b.end_date || b.return_time) && (
+                        <div className="text-slate-500 text-[11px] mt-0.5">
+                          Return: {b.end_date ? formatDate(b.end_date) : formatDate(b.booking_date)}
+                          {b.return_time ? ` • ${formatTime(b.return_time)}` : ''}
+                        </div>
+                      )}
                     </td>
 
                     {/* Route */}
@@ -270,8 +280,15 @@ export default function AdminBookingsPage() {
 
                     {/* Rate / KM */}
                     <td className="py-3.5 px-4 font-extrabold text-slate-900 whitespace-nowrap">
-                      {formatRatePerKm(b.rate_per_km ?? b.price_per_km) || (
-                        <span className="text-slate-400 font-normal italic">Rate not available</span>
+                      <div>
+                        {formatRatePerKm(b.rate_per_km ?? b.price_per_km) || (
+                          <span className="text-slate-400 font-normal italic">Rate not available</span>
+                        )}
+                      </div>
+                      {b.status === 'Completed' && Number(b.total_amount) > 0 && (
+                        <div className="text-[11px] font-black text-emerald-700 mt-0.5">
+                          Total: {formatCurrency(b.total_amount)}
+                        </div>
                       )}
                     </td>
 

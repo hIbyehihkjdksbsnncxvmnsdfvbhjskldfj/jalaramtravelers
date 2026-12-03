@@ -78,9 +78,91 @@ function doDateRangesOverlap(existingStart, existingEnd, requestedStart, request
   return (existingStart < requestedEnd) && (existingEnd > requestedStart);
 }
 
+const { formatTo24HourTime } = require('./validators');
+
+/**
+ * Formats a Date object as 'YYYY-MM-DD HH:MM:SS' in local time
+ */
+function formatSqlDateTime(dateObj) {
+  const year = dateObj.getFullYear();
+  const month = String(dateObj.getMonth() + 1).padStart(2, '0');
+  const day = String(dateObj.getDate()).padStart(2, '0');
+  const hours = String(dateObj.getHours()).padStart(2, '0');
+  const minutes = String(dateObj.getMinutes()).padStart(2, '0');
+  const seconds = String(dateObj.getSeconds()).padStart(2, '0');
+  return `${year}-${month}-${day} ${hours}:${minutes}:${seconds}`;
+}
+
+/**
+ * Calculates effective [startDateTime, endDateTime] strings ('YYYY-MM-DD HH:MM:SS')
+ * for date-and-time-aware availability checks.
+ *
+ * - If endDate is provided (Round Trip or explicit range):
+ *   - Uses endTime if provided, otherwise '23:59:59' when endDate > startDate or +4h on same day.
+ * - If endDate is not provided (One Way):
+ *   - Uses endTime on startDate if provided and > startTime, otherwise startDateTime + 4 hours.
+ */
+function getEffectiveDateTimeRange(startDateInput, startTimeInput, endDateInput, endTimeInput) {
+  const startDate = toDateString(startDateInput);
+  if (!startDate) {
+    return { startDateTime: null, endDateTime: null, startDate: null, endDate: null };
+  }
+
+  const startTime = formatTo24HourTime(startTimeInput || '09:00:00');
+  const [sY, sM, sD] = startDate.split('-').map(Number);
+  const [sH, sMin, sS] = startTime.split(':').map(Number);
+  const startObj = new Date(sY, sM - 1, sD, sH || 0, sMin || 0, sS || 0);
+
+  let endDate = toDateString(endDateInput);
+  let endObj;
+
+  if (endDate && endTimeInput) {
+    const endTime = formatTo24HourTime(endTimeInput);
+    const [eY, eM, eD] = endDate.split('-').map(Number);
+    const [eH, eMin, eS] = endTime.split(':').map(Number);
+    endObj = new Date(eY, eM - 1, eD, eH || 0, eMin || 0, eS || 0);
+  } else if (endDate && endDate > startDate) {
+    const [eY, eM, eD] = endDate.split('-').map(Number);
+    endObj = new Date(eY, eM - 1, eD, 23, 59, 59);
+  } else if (endTimeInput) {
+    const endTime = formatTo24HourTime(endTimeInput);
+    const [eH, eMin, eS] = endTime.split(':').map(Number);
+    endObj = new Date(sY, sM - 1, sD, eH || 0, eMin || 0, eS || 0);
+  }
+
+  if (!endObj || isNaN(endObj.getTime()) || endObj.getTime() <= startObj.getTime()) {
+    endObj = new Date(startObj.getTime() + 4 * 60 * 60 * 1000);
+  }
+
+  return {
+    startDate,
+    endDate: toDateString(endObj),
+    startDateTime: formatSqlDateTime(startObj),
+    endDateTime: formatSqlDateTime(endObj)
+  };
+}
+
+/**
+ * SQL expressions for booking start and end timestamps (compatible with MySQL 8 & TiDB).
+ * Handles both modern bookings (with end_date / return_time) and legacy bookings (default 4h window).
+ */
+function getBookingDateTimeSql(alias = 'b') {
+  const startExpr = `TIMESTAMP(${alias}.booking_date, COALESCE(${alias}.booking_time, '09:00:00'))`;
+  const endExpr = `(CASE
+    WHEN ${alias}.end_date IS NOT NULL AND ${alias}.return_time IS NOT NULL THEN TIMESTAMP(${alias}.end_date, ${alias}.return_time)
+    WHEN ${alias}.end_date IS NOT NULL AND ${alias}.end_date > ${alias}.booking_date THEN TIMESTAMP(${alias}.end_date, '23:59:59')
+    WHEN ${alias}.return_time IS NOT NULL AND ${alias}.return_time > COALESCE(${alias}.booking_time, '09:00:00') THEN TIMESTAMP(${alias}.booking_date, ${alias}.return_time)
+    ELSE DATE_ADD(TIMESTAMP(${alias}.booking_date, COALESCE(${alias}.booking_time, '09:00:00')), INTERVAL 4 HOUR)
+  END)`;
+  return { startExpr, endExpr };
+}
+
 module.exports = {
   toDateString,
   addDays,
   getEffectiveDateRange,
-  doDateRangesOverlap
+  doDateRangesOverlap,
+  formatSqlDateTime,
+  getEffectiveDateTimeRange,
+  getBookingDateTimeSql
 };

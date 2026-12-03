@@ -35,7 +35,9 @@ export default function DriverAssignModal({ isOpen, onClose, booking, onConfirme
           available_only: 'true',
           booking_id: booking.booking_id,
           start_date: booking.booking_date,
-          end_date: booking.end_date || undefined
+          start_time: booking.booking_time || undefined,
+          end_date: booking.trip_type === 'Round Trip' ? booking.end_date || undefined : undefined,
+          return_time: booking.trip_type === 'Round Trip' ? booking.return_time || undefined : undefined
         }
       });
       if (res.data && res.data.success) {
@@ -112,8 +114,12 @@ export default function DriverAssignModal({ isOpen, onClose, booking, onConfirme
               </div>
             </div>
             <div className="text-slate-500 font-medium text-right">
-              <div>{formatDate(booking.booking_date)}</div>
-              <div className="text-[11px]">{formatTime(booking.booking_time)}</div>
+              <div>{formatDate(booking.booking_date)} • {formatTime(booking.booking_time)}</div>
+              {booking.trip_type === 'Round Trip' && booking.end_date && (
+                <div className="text-[11px]">
+                  Return: {formatDate(booking.end_date)}{booking.return_time ? ` • ${formatTime(booking.return_time)}` : ''}
+                </div>
+              )}
             </div>
           </div>
 

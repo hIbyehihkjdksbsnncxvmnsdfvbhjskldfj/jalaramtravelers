@@ -1,11 +1,12 @@
 const { query } = require('../config/db');
+const { getEffectiveDateTimeRange, getBookingDateTimeSql, toDateString } = require('../utils/dateUtils');
 
 /**
- * Get all taxis (with filtering options for customer vs admin)
+ * Get all taxis (with filtering options for customer vs admin, plus optional date-time availability check)
  */
 async function getAllTaxis(req, res, next) {
   try {
-    const { available_only, status, search, grouped, category_id } = req.query;
+    const { available_only, status, search, grouped, category_id, start_date, start_time, end_date, end_time, return_time, booking_id, include_schedule } = req.query;
     let sql = `
       SELECT t.taxi_id,
              t.category_id,
@@ -52,6 +53,92 @@ async function getAllTaxis(req, res, next) {
     sql += ' ORDER BY t.status ASC, t.availability ASC, t.taxi_id DESC';
 
     let taxis = await query(sql, params);
+
+    // Optional date-time availability annotation when start_date or booking_id is provided
+    let targetStart = start_date ? toDateString(start_date) : null;
+    let targetStartTime = start_time || null;
+    let targetEnd = end_date ? toDateString(end_date) : null;
+    let targetEndTime = return_time || end_time || null;
+    let excludeBookingId = booking_id ? parseInt(booking_id, 10) : null;
+
+    if (booking_id && (!targetStart || !targetStartTime)) {
+      const bRows = await query(
+        `SELECT booking_id, trip_type, DATE_FORMAT(booking_date, '%Y-%m-%d') AS booking_date, booking_time, DATE_FORMAT(end_date, '%Y-%m-%d') AS end_date, return_time FROM bookings WHERE booking_id = ? LIMIT 1`,
+        [booking_id]
+      );
+      if (bRows && bRows.length > 0) {
+        const b = bRows[0];
+        if (!targetStart) targetStart = b.booking_date;
+        if (!targetStartTime) targetStartTime = b.booking_time;
+        if (!targetEnd && b.trip_type === 'Round Trip') targetEnd = b.end_date;
+        if (!targetEndTime && b.trip_type === 'Round Trip') targetEndTime = b.return_time;
+        excludeBookingId = b.booking_id;
+      }
+    }
+
+    if (targetStart) {
+      const { startDateTime: effStartDT, endDateTime: effEndDT } = getEffectiveDateTimeRange(
+        targetStart,
+        targetStartTime,
+        targetEnd,
+        targetEndTime
+      );
+      const { startExpr, endExpr } = getBookingDateTimeSql('b');
+      const busyRows = await query(
+        `SELECT b.taxi_id, b.booking_id, b.customer_name, b.trip_type,
+                DATE_FORMAT(b.booking_date, '%Y-%m-%d') AS booking_date,
+                b.booking_time,
+                DATE_FORMAT(b.end_date, '%Y-%m-%d') AS end_date,
+                b.return_time
+         FROM bookings b
+         WHERE b.status = 'Confirmed'
+           AND (? IS NULL OR b.booking_id != ?)
+           AND ${startExpr} < ?
+           AND ${endExpr} > ?
+         ORDER BY b.booking_date ASC, b.booking_time ASC`,
+        [excludeBookingId, excludeBookingId, effEndDT, effStartDT]
+      );
+      const conflictMap = new Map();
+      for (const r of busyRows) {
+        if (!conflictMap.has(r.taxi_id)) conflictMap.set(r.taxi_id, []);
+        conflictMap.get(r.taxi_id).push(r);
+      }
+      taxis = taxis.map((t) => {
+        const conflicts = conflictMap.get(t.taxi_id) || [];
+        return {
+          ...t,
+          is_available_for_dates: t.status === 'Active' && conflicts.length === 0,
+          conflicting_bookings: conflicts
+        };
+      });
+    }
+
+    if (include_schedule === 'true') {
+      const { endExpr } = getBookingDateTimeSql('b');
+      const upcomingRows = await query(`
+        SELECT b.taxi_id, b.booking_id, b.customer_name, b.trip_type,
+               DATE_FORMAT(b.booking_date, '%Y-%m-%d') AS booking_date,
+               b.booking_time,
+               DATE_FORMAT(b.end_date, '%Y-%m-%d') AS end_date,
+               b.return_time,
+               b.pickup_location, b.drop_location,
+               d.driver_name
+        FROM bookings b
+        LEFT JOIN drivers d ON b.driver_id = d.driver_id
+        WHERE b.status = 'Confirmed'
+          AND ${endExpr} >= NOW()
+        ORDER BY b.booking_date ASC, b.booking_time ASC
+      `);
+      const schedMap = new Map();
+      for (const r of upcomingRows) {
+        if (!schedMap.has(r.taxi_id)) schedMap.set(r.taxi_id, []);
+        schedMap.get(r.taxi_id).push(r);
+      }
+      taxis = taxis.map((t) => ({
+        ...t,
+        upcoming_bookings: schedMap.get(t.taxi_id) || []
+      }));
+    }
 
     // If grouped=true, display only one representative card per unique vehicle model (brand + model)
     if (grouped === 'true') {

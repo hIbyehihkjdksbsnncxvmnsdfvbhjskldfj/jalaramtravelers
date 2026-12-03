@@ -45,6 +45,8 @@ export default function BookingPage() {
     phone: '',
     booking_date: urlDate || '',
     booking_time: '09:30',
+    end_date: '',
+    return_time: '18:00',
     pickup_location: urlPickup || '',
     drop_location: urlDrop || '',
     trip_type: urlTripType || 'Round Trip',
@@ -71,6 +73,11 @@ export default function BookingPage() {
         const params = { available_only: 'true' };
         if (formData.booking_date) {
           params.date = formData.booking_date;
+          params.start_time = formData.booking_time;
+          if (formData.trip_type === 'Round Trip') {
+            if (formData.end_date) params.end_date = formData.end_date;
+            if (formData.return_time) params.return_time = formData.return_time;
+          }
         }
         if (preselectedTaxiId) {
           params.include_cars = 'true';
@@ -113,7 +120,16 @@ export default function BookingPage() {
     return () => {
       isMounted = false;
     };
-  }, [preselectedCategoryId, preselectedTaxiId, formData.booking_date, retryCount]);
+  }, [
+    preselectedCategoryId,
+    preselectedTaxiId,
+    formData.booking_date,
+    formData.booking_time,
+    formData.trip_type,
+    formData.end_date,
+    formData.return_time,
+    retryCount
+  ]);
 
   // Selected category object
   const selectedCategory = useMemo(() => {
@@ -199,11 +215,44 @@ export default function BookingPage() {
     }
 
     if (!formData.booking_date) {
-      errors.booking_date = 'Travel date is required';
+      errors.booking_date = 'Pickup date is required';
     }
 
     if (!formData.booking_time) {
       errors.booking_time = 'Pickup time is required';
+    }
+
+    if (formData.booking_date && formData.booking_time) {
+      const [pY, pM, pD] = formData.booking_date.split('-').map(Number);
+      const [pH, pMin] = formData.booking_time.split(':').map(Number);
+      const pickupDt = new Date(pY, pM - 1, pD, pH || 0, pMin || 0, 0);
+      if (isNaN(pickupDt.getTime()) || pickupDt.getTime() <= Date.now()) {
+        errors.booking_date = 'Pickup date and time must be in the future';
+        errors.booking_time = 'Choose a future pickup time';
+      }
+    }
+
+    if (formData.trip_type === 'Round Trip') {
+      if (!formData.end_date) {
+        errors.end_date = 'Return date is required for Round Trip';
+      }
+      if (!formData.return_time) {
+        errors.return_time = 'Return time is required for Round Trip';
+      }
+      if (formData.booking_date && formData.booking_time && formData.end_date && formData.return_time) {
+        const [pY, pM, pD] = formData.booking_date.split('-').map(Number);
+        const [pH, pMin] = formData.booking_time.split(':').map(Number);
+        const pickupDt = new Date(pY, pM - 1, pD, pH || 0, pMin || 0, 0);
+
+        const [rY, rM, rD] = formData.end_date.split('-').map(Number);
+        const [rH, rMin] = formData.return_time.split(':').map(Number);
+        const returnDt = new Date(rY, rM - 1, rD, rH || 0, rMin || 0, 0);
+
+        if (isNaN(returnDt.getTime()) || returnDt.getTime() <= pickupDt.getTime()) {
+          errors.end_date = 'Return date & time must be after pickup date & time';
+          errors.return_time = 'Must be after pickup time';
+        }
+      }
     }
 
     if (!formData.pickup_location.trim()) {
@@ -242,6 +291,12 @@ export default function BookingPage() {
         phone: formData.phone.trim(),
         booking_date: formData.booking_date,
         booking_time: formData.booking_time.length === 5 ? `${formData.booking_time}:00` : formData.booking_time,
+        ...(formData.trip_type === 'Round Trip' && formData.end_date
+          ? {
+              end_date: formData.end_date,
+              return_time: formData.return_time.length === 5 ? `${formData.return_time}:00` : formData.return_time
+            }
+          : {}),
         pickup_location: formData.pickup_location.trim(),
         drop_location: formData.drop_location.trim(),
         trip_type: formData.trip_type,
@@ -386,53 +441,73 @@ export default function BookingPage() {
                 )}
               </div>
 
-              {/* CUSTOMER NAME & PHONE NUMBER (2 Cols) */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-[11px] font-extrabold uppercase tracking-wider text-slate-500 mb-1.5">
-                    CUSTOMER NAME *
-                  </label>
-                  <input
-                    type="text"
-                    name="customer_name"
-                    placeholder="Enter your full name"
-                    value={formData.customer_name}
-                    onChange={handleChange}
-                    className={`w-full px-4 py-3 bg-slate-50 border rounded-xl text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500 transition-all ${formErrors.customer_name ? 'border-rose-500 bg-rose-50/50' : 'border-slate-200'
-                      }`}
-                  />
-                  {formErrors.customer_name && (
-                    <p className="text-xs text-rose-600 mt-1 font-medium">{formErrors.customer_name}</p>
-                  )}
+              {/* 1. JOURNEY DETAILS */}
+              <div className="space-y-4 pt-2 border-t border-slate-100">
+                <div className="text-xs font-black uppercase tracking-wider text-amber-700">
+                  Journey Details
                 </div>
 
+                {/* JOURNEY TYPE */}
                 <div>
                   <label className="block text-[11px] font-extrabold uppercase tracking-wider text-slate-500 mb-1.5">
-                    PHONE NUMBER (WHATSAPP) *
+                    JOURNEY TYPE *
                   </label>
-                  <input
-                    type="tel"
-                    name="phone"
-                    placeholder="Enter your phone number"
-                    maxLength={15}
-                    value={formData.phone}
+                  <select
+                    name="trip_type"
+                    value={formData.trip_type}
                     onChange={handleChange}
-                    className={`w-full px-4 py-3 bg-slate-50 border rounded-xl text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500 transition-all ${formErrors.phone ? 'border-rose-500 bg-rose-50/50' : 'border-slate-200'
-                      }`}
-                  />
-                  {formErrors.phone && (
-                    <p className="text-xs text-rose-600 mt-1 font-medium">{formErrors.phone}</p>
-                  )}
+                    className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-xs sm:text-sm font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500 cursor-pointer"
+                  >
+                    <option value="One Way">One Way</option>
+                    <option value="Round Trip">Round Trip</option>
+                  </select>
                 </div>
-              </div>
 
-              {/* TRAVEL DATE & PICKUP TIME (2 Cols) */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-[11px] font-extrabold uppercase tracking-wider text-slate-500 mb-1.5">
-                    TRAVEL DATE *
-                  </label>
-                  <div className="relative">
+                {/* PICKUP & DROP LOCATIONS */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-[11px] font-extrabold uppercase tracking-wider text-slate-500 mb-1.5">
+                      PICKUP LOCATION *
+                    </label>
+                    <input
+                      type="text"
+                      name="pickup_location"
+                      placeholder="Airport, Hotel, or Specific Address"
+                      value={formData.pickup_location}
+                      onChange={handleChange}
+                      className={`w-full px-4 py-3 bg-slate-50 border rounded-xl text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500 transition-all ${formErrors.pickup_location ? 'border-rose-500 bg-rose-50/50' : 'border-slate-200'
+                        }`}
+                    />
+                    {formErrors.pickup_location && (
+                      <p className="text-xs text-rose-600 mt-1 font-medium">{formErrors.pickup_location}</p>
+                    )}
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-extrabold uppercase tracking-wider text-slate-500 mb-1.5">
+                      DROP LOCATION *
+                    </label>
+                    <input
+                      type="text"
+                      name="drop_location"
+                      placeholder="Airport, Hotel, or Specific Address"
+                      value={formData.drop_location}
+                      onChange={handleChange}
+                      className={`w-full px-4 py-3 bg-slate-50 border rounded-xl text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500 transition-all ${formErrors.drop_location ? 'border-rose-500 bg-rose-50/50' : 'border-slate-200'
+                        }`}
+                    />
+                    {formErrors.drop_location && (
+                      <p className="text-xs text-rose-600 mt-1 font-medium">{formErrors.drop_location}</p>
+                    )}
+                  </div>
+                </div>
+
+                {/* PICKUP DATE & PICKUP TIME (2 Cols) */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-[11px] font-extrabold uppercase tracking-wider text-slate-500 mb-1.5">
+                      PICKUP DATE *
+                    </label>
                     <input
                       type="date"
                       name="booking_date"
@@ -442,17 +517,15 @@ export default function BookingPage() {
                       className={`w-full px-4 py-3 bg-slate-50 border rounded-xl text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500 transition-all cursor-pointer ${formErrors.booking_date ? 'border-rose-500 bg-rose-50/50' : 'border-slate-200'
                         }`}
                     />
+                    {formErrors.booking_date && (
+                      <p className="text-xs text-rose-600 mt-1 font-medium">{formErrors.booking_date}</p>
+                    )}
                   </div>
-                  {formErrors.booking_date && (
-                    <p className="text-xs text-rose-600 mt-1 font-medium">{formErrors.booking_date}</p>
-                  )}
-                </div>
 
-                <div>
-                  <label className="block text-[11px] font-extrabold uppercase tracking-wider text-slate-500 mb-1.5">
-                    PICKUP TIME *
-                  </label>
-                  <div className="relative">
+                  <div>
+                    <label className="block text-[11px] font-extrabold uppercase tracking-wider text-slate-500 mb-1.5">
+                      PICKUP TIME *
+                    </label>
                     <input
                       type="time"
                       name="booking_time"
@@ -461,72 +534,109 @@ export default function BookingPage() {
                       className={`w-full px-4 py-3 bg-slate-50 border rounded-xl text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500 transition-all cursor-pointer ${formErrors.booking_time ? 'border-rose-500 bg-rose-50/50' : 'border-slate-200'
                         }`}
                     />
+                    {formErrors.booking_time && (
+                      <p className="text-xs text-rose-600 mt-1 font-medium">{formErrors.booking_time}</p>
+                    )}
                   </div>
-                  {formErrors.booking_time && (
-                    <p className="text-xs text-rose-600 mt-1 font-medium">{formErrors.booking_time}</p>
-                  )}
                 </div>
               </div>
 
-              {/* PICKUP LOCATION (Full Width) */}
-              <div>
-                <label className="block text-[11px] font-extrabold uppercase tracking-wider text-slate-500 mb-1.5">
-                  PICKUP LOCATION *
-                </label>
-                <input
-                  type="text"
-                  name="pickup_location"
-                  placeholder="Airport, Hotel, or Specific Address"
-                  value={formData.pickup_location}
-                  onChange={handleChange}
-                  className={`w-full px-4 py-3 bg-slate-50 border rounded-xl text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500 transition-all ${formErrors.pickup_location ? 'border-rose-500 bg-rose-50/50' : 'border-slate-200'
-                    }`}
-                />
-                {formErrors.pickup_location && (
-                  <p className="text-xs text-rose-600 mt-1 font-medium">{formErrors.pickup_location}</p>
-                )}
-              </div>
+              {/* 2. RETURN DETAILS (Shown only for Round Trip) */}
+              {formData.trip_type === 'Round Trip' && (
+                <div className="space-y-4 pt-3 border-t border-slate-100">
+                  <div className="text-xs font-black uppercase tracking-wider text-amber-700">
+                    Return Details
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-[11px] font-extrabold uppercase tracking-wider text-slate-500 mb-1.5">
+                        RETURN DATE *
+                      </label>
+                      <input
+                        type="date"
+                        name="end_date"
+                        min={formData.booking_date || todayStr}
+                        value={formData.end_date}
+                        onChange={handleChange}
+                        className={`w-full px-4 py-3 bg-slate-50 border rounded-xl text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500 transition-all cursor-pointer ${formErrors.end_date ? 'border-rose-500 bg-rose-50/50' : 'border-slate-200'
+                          }`}
+                      />
+                      {formErrors.end_date && (
+                        <p className="text-xs text-rose-600 mt-1 font-medium">{formErrors.end_date}</p>
+                      )}
+                    </div>
 
-              {/* DROP LOCATION (Full Width) */}
-              <div>
-                <label className="block text-[11px] font-extrabold uppercase tracking-wider text-slate-500 mb-1.5">
-                  DROP LOCATION *
-                </label>
-                <input
-                  type="text"
-                  name="drop_location"
-                  placeholder="Airport, Hotel, or Specific Address"
-                  value={formData.drop_location}
-                  onChange={handleChange}
-                  className={`w-full px-4 py-3 bg-slate-50 border rounded-xl text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500 transition-all ${formErrors.drop_location ? 'border-rose-500 bg-rose-50/50' : 'border-slate-200'
-                    }`}
-                />
-                {formErrors.drop_location && (
-                  <p className="text-xs text-rose-600 mt-1 font-medium">{formErrors.drop_location}</p>
-                )}
-              </div>
+                    <div>
+                      <label className="block text-[11px] font-extrabold uppercase tracking-wider text-slate-500 mb-1.5">
+                        RETURN TIME *
+                      </label>
+                      <input
+                        type="time"
+                        name="return_time"
+                        value={formData.return_time}
+                        onChange={handleChange}
+                        className={`w-full px-4 py-3 bg-slate-50 border rounded-xl text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500 transition-all cursor-pointer ${formErrors.return_time ? 'border-rose-500 bg-rose-50/50' : 'border-slate-200'
+                          }`}
+                      />
+                      {formErrors.return_time && (
+                        <p className="text-xs text-rose-600 mt-1 font-medium">{formErrors.return_time}</p>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
 
-              {/* TRIP TYPE & PASSENGERS (2 Cols) */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-[11px] font-extrabold uppercase tracking-wider text-slate-500 mb-1.5">
-                    TRIP TYPE *
-                  </label>
-                  <select
-                    name="trip_type"
-                    value={formData.trip_type}
-                    onChange={handleChange}
-                    className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-xs sm:text-sm font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500 cursor-pointer"
-                  >
-                    <option value="Round Trip">Round Trip</option>
-                    <option value="One Way">One Way</option>
-                  </select>
+              {/* 3. CUSTOMER DETAILS */}
+              <div className="space-y-4 pt-3 border-t border-slate-100">
+                <div className="text-xs font-black uppercase tracking-wider text-amber-700">
+                  Customer Details
                 </div>
 
+                {/* CUSTOMER NAME & MOBILE NUMBER (2 Cols) */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-[11px] font-extrabold uppercase tracking-wider text-slate-500 mb-1.5">
+                      CUSTOMER NAME *
+                    </label>
+                    <input
+                      type="text"
+                      name="customer_name"
+                      placeholder="Enter your full name"
+                      value={formData.customer_name}
+                      onChange={handleChange}
+                      className={`w-full px-4 py-3 bg-slate-50 border rounded-xl text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500 transition-all ${formErrors.customer_name ? 'border-rose-500 bg-rose-50/50' : 'border-slate-200'
+                        }`}
+                    />
+                    {formErrors.customer_name && (
+                      <p className="text-xs text-rose-600 mt-1 font-medium">{formErrors.customer_name}</p>
+                    )}
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-extrabold uppercase tracking-wider text-slate-500 mb-1.5">
+                      MOBILE NUMBER (WHATSAPP) *
+                    </label>
+                    <input
+                      type="tel"
+                      name="phone"
+                      placeholder="Enter your mobile number"
+                      maxLength={15}
+                      value={formData.phone}
+                      onChange={handleChange}
+                      className={`w-full px-4 py-3 bg-slate-50 border rounded-xl text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500 transition-all ${formErrors.phone ? 'border-rose-500 bg-rose-50/50' : 'border-slate-200'
+                        }`}
+                    />
+                    {formErrors.phone && (
+                      <p className="text-xs text-rose-600 mt-1 font-medium">{formErrors.phone}</p>
+                    )}
+                  </div>
+                </div>
+
+                {/* NUMBER OF PASSENGERS */}
                 <div>
                   <div className="flex items-center justify-between mb-1.5">
                     <label className="block text-[11px] font-extrabold uppercase tracking-wider text-slate-500">
-                      PASSENGERS *
+                      NUMBER OF PASSENGERS *
                     </label>
                     {selectedCategory && (
                       <span className="text-[10px] font-bold text-amber-700 bg-amber-50 px-2 py-0.5 rounded-full border border-amber-200/60">
@@ -552,21 +662,21 @@ export default function BookingPage() {
                     <p className="text-xs text-rose-600 mt-1 font-medium">{formErrors.passengers}</p>
                   )}
                 </div>
-              </div>
 
-              {/* SPECIAL REQUEST (Optional) */}
-              <div>
-                <label className="block text-[11px] font-extrabold uppercase tracking-wider text-slate-500 mb-1.5">
-                  SPECIAL REQUEST (OPTIONAL)
-                </label>
-                <input
-                  type="text"
-                  name="special_request"
-                  placeholder="e.g. Carrier requested, child seat, early morning pickup"
-                  value={formData.special_request}
-                  onChange={handleChange}
-                  className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs sm:text-sm font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
-                />
+                {/* ADDITIONAL REQUIREMENTS (Optional) */}
+                <div>
+                  <label className="block text-[11px] font-extrabold uppercase tracking-wider text-slate-500 mb-1.5">
+                    ADDITIONAL REQUIREMENTS (OPTIONAL)
+                  </label>
+                  <input
+                    type="text"
+                    name="special_request"
+                    placeholder="e.g. Carrier requested, child seat, early morning pickup"
+                    value={formData.special_request}
+                    onChange={handleChange}
+                    className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs sm:text-sm font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                  />
+                </div>
               </div>
 
               {/* Standard Driver Allowance Info Banner */}
